@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { QRCodeCanvas } from 'qrcode.react';
 import { API, APP_URL } from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
 import PollExcelImport from './PollExcelImport';
@@ -172,6 +173,16 @@ export default function PollHost() {
         </div>
         {!session ? <p>Başlamak için bir anket oturumu açın.</p> : <>
           {link && <div className="qb-poll-host__invite">
+            <div className="qb-poll-host__qr">
+              <QRCodeCanvas value={link} size={220} includeMargin
+                role="img" aria-label="Ankete katılım QR kodu" />
+              <p>Telefon kameranızla QR kodunu okutun.</p>
+            </div>
+            {/^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:|\\/|$)/i.test(link)
+              && <p role="status" className="qb-poll-host__hint">
+                Bağlantı localhost kullanıyor. Telefonlar için erişilebilir bir ağ adresi
+                üzerinden Host ekranını açın veya VITE_PUBLIC_APP_URL yapılandırın.
+              </p>}
             <label>Katılım bağlantısı <input value={link} readOnly aria-label="Katılım bağlantısı" /></label>
             <button type="button" onClick={() => navigator.clipboard?.writeText(link)}>Bağlantıyı kopyala</button>
             {displayLink && <div className="qb-poll-host__display-link">
