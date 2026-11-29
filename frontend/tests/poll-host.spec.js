@@ -58,6 +58,8 @@ test('POLL-01C-02 host creates poll, sees owner aggregates, reloads and closes',
     await expect(page.getByTestId('poll-total-votes')).toHaveText('0');
     await expect(page.getByTestId('poll-registered')).toHaveText('2');
     await expect(page.getByLabel('Katılım bağlantısı')).toHaveValue(/\?poll=/);
+    await expect(page.getByRole('img', { name: 'Ankete katılım QR kodu' })).toBeVisible();
+    await expect(page.getByText('Bağlantı localhost kullanıyor.', { exact: false })).toBeVisible();
     voteTotal = 2;
     await expect(page.getByTestId('poll-total-votes')).toHaveText('2', { timeout: 7000 });
     await expect(page.getByRole('progressbar', { name: 'CAD' })).toHaveAttribute('aria-valuenow', '50');
