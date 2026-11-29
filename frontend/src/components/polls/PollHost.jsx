@@ -178,7 +178,7 @@ export default function PollHost() {
                 role="img" aria-label="Ankete katılım QR kodu" />
               <p>Telefon kameranızla QR kodunu okutun.</p>
             </div>
-            {/^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:|\\/|$)/i.test(link)
+            {(new URL(link).hostname === 'localhost' || new URL(link).hostname === '127.0.0.1')
               && <p role="status" className="qb-poll-host__hint">
                 Bağlantı localhost kullanıyor. Telefonlar için erişilebilir bir ağ adresi
                 üzerinden Host ekranını açın veya VITE_PUBLIC_APP_URL yapılandırın.
