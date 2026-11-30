@@ -12,6 +12,7 @@ import os, random, asyncio, time, uuid
 from app.routes.events import create_events_router
 from app.routes.polls import create_polls_router
 from app.routes.surveys import create_survey_router
+from app.routes.survey_excel import create_survey_excel_router
 from app.routes.poll_excel import create_poll_excel_router
 from app.routes.poll_join import create_poll_join_router
 from app.routes.poll_results import create_poll_results_router
@@ -219,6 +220,11 @@ app.include_router(create_events_router(
 
 app.include_router(create_poll_excel_router(
     SessionLocal, User, PollDefinition, PollImportBatch,
+    lambda authorization: require_authenticated_email(authorization, SECRET_KEY, ALGORITHM),
+))
+
+app.include_router(create_survey_excel_router(
+    SessionLocal, User, SurveyForm, SurveyQuestion, SurveyImportBatch,
     lambda authorization: require_authenticated_email(authorization, SECRET_KEY, ALGORITHM),
 ))
 
