@@ -130,6 +130,7 @@ jobs:
             app.tests.test_poll_results
             app.tests.test_poll_schema
             app.tests.test_survey_drafts
+            app.tests.test_survey_excel
             app.tests.test_poll_excel_preview
             app.tests.test_event_sessions
             app.tests.test_events
