@@ -13,6 +13,7 @@ from app.routes.events import create_events_router
 from app.routes.polls import create_polls_router
 from app.routes.surveys import create_survey_router
 from app.routes.survey_excel import create_survey_excel_router
+from app.routes.survey_invites import create_survey_invite_router
 from app.routes.poll_excel import create_poll_excel_router
 from app.routes.poll_join import create_poll_join_router
 from app.routes.poll_results import create_poll_results_router
@@ -69,6 +70,8 @@ auth_rate_limiter=SlidingWindowRateLimiter(AUTH_RATE_LIMIT_WINDOW_SECONDS)
 POLL_JOIN_WINDOW_SECONDS=read_positive_int(os.getenv('POLL_JOIN_WINDOW_SECONDS','60'),'POLL_JOIN_WINDOW_SECONDS')
 POLL_JOIN_MAX_NEW_IDENTITIES=read_positive_int(os.getenv('POLL_JOIN_MAX_NEW_IDENTITIES','30'),'POLL_JOIN_MAX_NEW_IDENTITIES')
 poll_join_rate_limiter=SlidingWindowRateLimiter(POLL_JOIN_WINDOW_SECONDS)
+# Independent Survey quota: existing Live Poll joins retain their own budget.
+survey_join_rate_limiter=SlidingWindowRateLimiter(POLL_JOIN_WINDOW_SECONDS)
 
 engine=create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal=sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -226,6 +229,12 @@ app.include_router(create_poll_excel_router(
 app.include_router(create_survey_excel_router(
     SessionLocal, User, SurveyForm, SurveyQuestion, SurveyImportBatch,
     lambda authorization: require_authenticated_email(authorization, SECRET_KEY, ALGORITHM),
+))
+
+app.include_router(create_survey_invite_router(
+    SessionLocal, User, SurveyForm, SurveyQuestion, SurveySession, SurveyParticipant,
+    lambda authorization: require_authenticated_email(authorization, SECRET_KEY, ALGORITHM),
+    SECRET_KEY, survey_join_rate_limiter, POLL_JOIN_MAX_NEW_IDENTITIES,
 ))
 
 app.include_router(create_survey_router(
