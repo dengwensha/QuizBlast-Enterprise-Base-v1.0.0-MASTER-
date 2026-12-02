@@ -45,8 +45,6 @@ def register_survey_models(base):
     class SurveySessionQuestion(base):
         """Immutable question membership for a particular opened Survey session."""
         __tablename__ = 'survey_session_questions'
-        __table_args__ = (UniqueConstraint('session_id', 'question_id',
-                                           name='uq_survey_session_question'),)
         id = Column(String(32), primary_key=True, default=lambda: uuid4().hex)
         session_id = Column(String(32), ForeignKey('survey_sessions.id', ondelete='CASCADE'),
                             nullable=False, index=True)
