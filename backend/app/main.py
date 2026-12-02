@@ -21,6 +21,7 @@ from app.services.poll_store import register_poll_models
 from app.services.poll_schema import ensure_poll_display_digest
 from app.services.poll_import_store import register_poll_import_model
 from app.services.survey_store import register_survey_models
+from app.services.survey_integrity import ensure_survey_answer_integrity
 from app.services.event_store import register_event_model, register_event_game_models, register_event_report_model, register_event_retention_model, register_event_agenda_model, register_event_run_model, register_event_deck_model, register_event_step_game_models
 from app.services.room_creation import RoomBuilder
 from secrets import compare_digest
@@ -152,13 +153,14 @@ EventStepSession, EventStepReport = register_event_step_game_models(Base)
 PollDefinition, PollSession, PollParticipant, PollVote = register_poll_models(Base)
 PollImportBatch = register_poll_import_model(Base)
 (SurveyForm, SurveyQuestion, SurveySession, SurveyParticipant,
- SurveyAnswer, SurveyImportBatch) = register_survey_models(Base)
+ SurveyAnswer, SurveyImportBatch, SurveySessionQuestion) = register_survey_models(Base)
 
 connected=False
 while not connected:
     try:
         Base.metadata.create_all(bind=engine)
         RecoveryBase.metadata.create_all(bind=engine)
+        ensure_survey_answer_integrity(engine)
         # Support databases created before Display capabilities were introduced.
         ensure_poll_display_digest(engine)
         # Additive columns only; older published sets remain general/event via serializer fallback.
@@ -197,6 +199,12 @@ while not connected:
                 connection.execute(text(f'ALTER TABLE event_decks ADD COLUMN agenda_unlinked_since {ddl_type} NULL'))
         connected=True
         print('PostgreSQL connected.')
+    except RuntimeError as e:
+        if str(e).startswith('survey_integrity_'):
+            # A schema/data integrity mismatch is not a transient DB outage.
+            raise
+        print('Waiting PostgreSQL...', e)
+        time.sleep(2)
     except Exception as e:
         print('Waiting PostgreSQL...', e)
         time.sleep(2)
@@ -233,6 +241,7 @@ app.include_router(create_survey_excel_router(
 
 app.include_router(create_survey_invite_router(
     SessionLocal, User, SurveyForm, SurveyQuestion, SurveySession, SurveyParticipant,
+    SurveySessionQuestion,
     lambda authorization: require_authenticated_email(authorization, SECRET_KEY, ALGORITHM),
     SECRET_KEY, survey_join_rate_limiter, POLL_JOIN_MAX_NEW_IDENTITIES,
 ))

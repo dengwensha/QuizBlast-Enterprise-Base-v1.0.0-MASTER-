@@ -22,7 +22,7 @@ class SurveyJoinRequest(BaseModel):
 
 def create_survey_invite_router(session_factory, User, SurveyForm,
                                 SurveyQuestion, SurveySession, SurveyParticipant,
-                                authenticate, secret_key, join_limiter,
+                                SurveySessionQuestion, authenticate, secret_key, join_limiter,
                                 max_new_joins_per_ip):
     router = APIRouter(tags=['surveys'])
 
@@ -85,6 +85,12 @@ def create_survey_invite_router(session_factory, User, SurveyForm,
                 status='open',
             )
             db.add(session)
+            db.flush()
+            db.add_all([
+                SurveySessionQuestion(
+                    session_id=session.id, question_id=q.id, option_count=len(q.options))
+                for q in questions
+            ])
             db.commit()
             return dict(session_id=session.id, status='open',
                         form_revision=session.form_revision,

@@ -2,7 +2,8 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import (CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint,
+                        Integer, JSON, String, UniqueConstraint)
 
 
 def utc_now():
@@ -41,10 +42,27 @@ def register_survey_models(base):
         opened_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
         closed_at = Column(DateTime(timezone=True), nullable=True)
 
+    class SurveySessionQuestion(base):
+        """Immutable question membership for a particular opened Survey session."""
+        __tablename__ = 'survey_session_questions'
+        id = Column(String(32), primary_key=True, default=lambda: uuid4().hex)
+        session_id = Column(String(32), ForeignKey('survey_sessions.id', ondelete='CASCADE'),
+                            nullable=False, index=True)
+        question_id = Column(String(32), nullable=False)
+        option_count = Column(Integer, nullable=False)
+        __table_args__ = (
+            UniqueConstraint('session_id', 'question_id', name='uq_survey_session_question'),
+            CheckConstraint('option_count BETWEEN 2 AND 6',
+                            name='ck_survey_session_question_option_count'),
+        )
+
     class SurveyParticipant(base):
         __tablename__ = 'survey_participants'
-        __table_args__ = (UniqueConstraint('session_id', 'join_key_digest',
-                                           name='uq_survey_participant_join'),)
+        __table_args__ = (
+            UniqueConstraint('session_id', 'join_key_digest',
+                             name='uq_survey_participant_join'),
+            UniqueConstraint('id', 'session_id', name='uq_survey_participant_id_session'),
+        )
         id = Column(String(32), primary_key=True, default=lambda: uuid4().hex)
         session_id = Column(String(32), ForeignKey('survey_sessions.id'), nullable=False, index=True)
         join_key_digest = Column(String(64), nullable=False)
@@ -54,8 +72,19 @@ def register_survey_models(base):
 
     class SurveyAnswer(base):
         __tablename__ = 'survey_answers'
-        __table_args__ = (UniqueConstraint('session_id', 'participant_id', 'question_id',
-                                           name='uq_survey_answer_once'),)
+        __table_args__ = (
+            UniqueConstraint('session_id', 'participant_id', 'question_id',
+                             name='uq_survey_answer_once'),
+            ForeignKeyConstraint(
+                ['participant_id', 'session_id'],
+                ['survey_participants.id', 'survey_participants.session_id'],
+                name='fk_survey_answer_participant_session', ondelete='CASCADE'),
+            ForeignKeyConstraint(
+                ['session_id', 'question_id'],
+                ['survey_session_questions.session_id', 'survey_session_questions.question_id'],
+                name='fk_survey_answer_session_question', ondelete='CASCADE'),
+            CheckConstraint('option_index BETWEEN 0 AND 5', name='ck_survey_answer_option_index'),
+        )
         id = Column(String(32), primary_key=True, default=lambda: uuid4().hex)
         session_id = Column(String(32), ForeignKey('survey_sessions.id'), nullable=False, index=True)
         participant_id = Column(String(32), ForeignKey('survey_participants.id'), nullable=False)
@@ -75,4 +104,4 @@ def register_survey_models(base):
         created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     return (SurveyForm, SurveyQuestion, SurveySession,
-            SurveyParticipant, SurveyAnswer, SurveyImportBatch)
+            SurveyParticipant, SurveyAnswer, SurveyImportBatch, SurveySessionQuestion)
