@@ -15,10 +15,26 @@ def ensure_survey_answer_integrity(engine):
         # A transaction-wide lock protects the check+schema change against races
         # with another process starting this application at the same time.
         db.execute(text("SELECT pg_advisory_xact_lock(78290304)"))
+        # After the upgrade, legitimate accepted answers must survive restarts.
+        # Refuse ambiguous existing answers only if a required constraint is missing.
+        required = (
+            ('survey_participants', 'uq_survey_participant_id_session'),
+            ('survey_answers', 'fk_survey_answer_participant_session'),
+            ('survey_answers', 'fk_survey_answer_session_question'),
+            ('survey_answers', 'ck_survey_answer_option_index'),
+        )
+        missing = [
+            (table, name) for table, name in required
+            if not db.execute(text(
+                "SELECT 1 FROM pg_constraint "
+                "WHERE conrelid=to_regclass(:table) AND conname=:name"),
+                {'table': table, 'name': name}).first()
+        ]
+        if not missing:
+            return
         answer_count = db.execute(text("SELECT count(*) FROM survey_answers")).scalar_one()
         if answer_count:
-            # This feature currently has no answer endpoint. An unexpected
-            # pre-existing answer requires reviewed backfill/migration instead.
+            # Pre-upgrade answers cannot be silently reinterpreted.
             raise RuntimeError('survey_integrity_manual_migration_required')
 
         # Earlier SURVEY-03A sessions may exist without relational snapshot rows.
