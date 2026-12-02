@@ -2,10 +2,10 @@
 
 .qb-button {
   min-height: 44px; padding: 0 var(--qb-space-4); border: 1px solid transparent;
-  border-radius: var(--qb-radius-md); font: inherit; font-weight: 600; cursor: pointer;
+  border-radius: var(--qb-radius-lg); font: inherit; font-weight: 650; cursor: pointer;
 }
 .qb-button:focus-visible, .qb-input:focus-visible { outline: none; box-shadow: var(--qb-focus-ring); }
-.qb-button--primary { background: var(--qb-primary-500); color: #fff; }
+.qb-button--primary { background: var(--qb-primary-500); color: #fff; box-shadow: 0 3px 8px rgb(37 99 235 / 16%); }
 .qb-button--secondary { background: var(--qb-surface); color: var(--qb-primary-700); border-color: var(--qb-border); }
 .qb-button--ghost { background: transparent; color: var(--qb-primary-700); }
 .qb-button--danger { background: var(--qb-danger); color: #fff; }
@@ -16,12 +16,13 @@
 
 .qb-field { display: grid; gap: 6px; color: var(--qb-text-primary); }
 .qb-field__label { font-size: 14px; font-weight: 600; }
-.qb-input { min-height: 44px; padding: 0 var(--qb-space-3); border: 1px solid var(--qb-border); border-radius: var(--qb-radius-md); background: var(--qb-surface); color: var(--qb-text-primary); font: inherit; }
+.qb-input { min-height: 44px; padding: 0 var(--qb-space-3); border: 1px solid #8b9fb6; border-radius: var(--qb-radius-lg); background: var(--qb-surface); color: var(--qb-text-primary); font: inherit; }
+.qb-input::placeholder { color: var(--qb-text-muted); opacity: 1; }
 .qb-input--error { border-color: var(--qb-danger); }
 .qb-field__support { font-size: 12px; color: var(--qb-text-muted); }
 .qb-field__support--error { color: var(--qb-danger); }
 
-.qb-card { background: var(--qb-surface); border: 1px solid var(--qb-border); border-radius: var(--qb-radius-lg); padding: var(--qb-space-6); box-shadow: var(--qb-shadow-1); }
+.qb-card { background: var(--qb-surface); border: 1px solid var(--qb-card-outline); border-radius: var(--qb-radius-xl); padding: var(--qb-space-6); box-shadow: var(--qb-card-shadow); }
 .qb-card--interactive { transition: transform 120ms ease, box-shadow 120ms ease; }
 .qb-card--interactive:hover { transform: translateY(-1px); box-shadow: var(--qb-shadow-2); }
 .qb-card--emphasized { border-color: var(--qb-primary-200); }
@@ -34,6 +35,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .qb-card--interactive { transition: none; }
+  .qb-card--interactive:hover { transform: none; }
 }
 
 /* UI-05: shared interactive feedback without changing game behavior. */
