@@ -235,6 +235,7 @@ app.include_router(create_survey_excel_router(
 
 app.include_router(create_survey_invite_router(
     SessionLocal, User, SurveyForm, SurveyQuestion, SurveySession, SurveyParticipant,
+    SurveySessionQuestion,
     lambda authorization: require_authenticated_email(authorization, SECRET_KEY, ALGORITHM),
     SECRET_KEY, survey_join_rate_limiter, POLL_JOIN_MAX_NEW_IDENTITIES,
 ))
