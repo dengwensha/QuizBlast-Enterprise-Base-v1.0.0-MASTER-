@@ -226,6 +226,29 @@ jobs:
           docker compose logs frontend backend
           exit 1
 
+      - name: Verify Poll and Survey invite secrets do not enter access logs
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -F 'access_log off;' frontend/nginx.conf
+          grep -F 'access_log off;' frontend/nginx.remote.conf.template
+          grep -F -- '--no-access-log' backend/Dockerfile
+          grep -F '"--no-access-log"' deploy/render/start.py
+          secret="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          # Public path and SPA query route both carry invitation capabilities.
+          curl -sS -o /dev/null "http://localhost:5173/api/poll-invites/${secret}"
+          curl -sS -o /dev/null "http://localhost:5173/api/survey-invites/${secret}"
+          curl -sS -o /dev/null "http://localhost:5173/?poll=${secret}"
+          curl -sS -o /dev/null "http://localhost:5173/?survey=${secret}"
+          curl -sS -o /dev/null "http://localhost:8001/poll-invites/${secret}"
+          # Never echo tokens or raw URLs into CI output.
+          docker compose logs --no-color frontend backend >/tmp/qb-invite-privacy.log 2>&1
+          if grep -Fq -- "${secret}" /tmp/qb-invite-privacy.log; then
+            echo 'FAIL: invitation capability reached application access logs'
+            exit 1
+          fi
+          echo 'PASS: no invitation capability in NGINX/Uvicorn container logs'
+
       - name: Verify host player display game flow
         run: |
           docker compose exec -T backend \
