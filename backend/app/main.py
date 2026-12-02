@@ -21,6 +21,7 @@ from app.services.poll_store import register_poll_models
 from app.services.poll_schema import ensure_poll_display_digest
 from app.services.poll_import_store import register_poll_import_model
 from app.services.survey_store import register_survey_models
+from app.services.survey_integrity import ensure_survey_answer_integrity
 from app.services.event_store import register_event_model, register_event_game_models, register_event_report_model, register_event_retention_model, register_event_agenda_model, register_event_run_model, register_event_deck_model, register_event_step_game_models
 from app.services.room_creation import RoomBuilder
 from secrets import compare_digest
@@ -152,13 +153,14 @@ EventStepSession, EventStepReport = register_event_step_game_models(Base)
 PollDefinition, PollSession, PollParticipant, PollVote = register_poll_models(Base)
 PollImportBatch = register_poll_import_model(Base)
 (SurveyForm, SurveyQuestion, SurveySession, SurveyParticipant,
- SurveyAnswer, SurveyImportBatch) = register_survey_models(Base)
+ SurveyAnswer, SurveyImportBatch, SurveySessionQuestion) = register_survey_models(Base)
 
 connected=False
 while not connected:
     try:
         Base.metadata.create_all(bind=engine)
         RecoveryBase.metadata.create_all(bind=engine)
+        ensure_survey_answer_integrity(engine)
         # Support databases created before Display capabilities were introduced.
         ensure_poll_display_digest(engine)
         # Additive columns only; older published sets remain general/event via serializer fallback.
