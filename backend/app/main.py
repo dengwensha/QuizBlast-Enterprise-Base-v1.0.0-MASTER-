@@ -22,6 +22,7 @@ from app.services.poll_schema import ensure_poll_display_digest
 from app.services.poll_import_store import register_poll_import_model
 from app.services.survey_store import register_survey_models
 from app.services.survey_integrity import ensure_survey_answer_integrity
+from app.services.survey_schema_guard import verify_survey_schema
 from app.services.event_store import register_event_model, register_event_game_models, register_event_report_model, register_event_retention_model, register_event_agenda_model, register_event_run_model, register_event_deck_model, register_event_step_game_models
 from app.services.room_creation import RoomBuilder
 from secrets import compare_digest
@@ -161,6 +162,10 @@ while not connected:
         Base.metadata.create_all(bind=engine)
         RecoveryBase.metadata.create_all(bind=engine)
         ensure_survey_answer_integrity(engine)
+        verify_survey_schema(engine, (
+            SurveyForm, SurveyQuestion, SurveySession, SurveyParticipant,
+            SurveyAnswer, SurveyImportBatch, SurveySessionQuestion,
+        ))
         # Support databases created before Display capabilities were introduced.
         ensure_poll_display_digest(engine)
         # Additive columns only; older published sets remain general/event via serializer fallback.
