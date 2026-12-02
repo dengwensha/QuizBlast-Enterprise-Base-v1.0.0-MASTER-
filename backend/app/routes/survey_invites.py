@@ -20,6 +20,13 @@ class SurveyJoinRequest(BaseModel):
     join_key: str = Field(min_length=43, max_length=43, pattern=r'^[A-Za-z0-9_-]{43}$')
 
 
+class RotateInviteRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    # Non-secret optimistic concurrency marker; authorization is owner JWT.
+    expected_invite_digest: str = Field(min_length=64, max_length=64,
+                                        pattern=r'^[0-9a-f]{64}$')
+
+
 def create_survey_invite_router(session_factory, User, SurveyForm,
                                 SurveyQuestion, SurveySession, SurveyParticipant,
                                 SurveySessionQuestion, authenticate, secret_key, join_limiter,
@@ -95,6 +102,50 @@ def create_survey_invite_router(session_factory, User, SurveyForm,
             return dict(session_id=session.id, status='open',
                         form_revision=session.form_revision,
                         invite=invite, display_key=display_key)
+
+    @router.get('/surveys/{form_id}/sessions')
+    def owner_sessions(form_id: UUID, owner_id: int = Depends(owner)):
+        """Host F5 recovery: list owned sessions without exposing capabilities."""
+        with session_factory() as db:
+            form = db.query(SurveyForm).filter_by(
+                id=form_id.hex, owner_id=owner_id).first()
+            if form is None:
+                raise HTTPException(404, detail='survey_not_found')
+            rows = (db.query(SurveySession)
+                    .filter_by(form_id=form.id)
+                    .order_by(SurveySession.opened_at.desc(), SurveySession.id.desc())
+                    .limit(100).all())
+            return dict(items=[
+                dict(session_id=s.id, form_id=s.form_id, status=s.status,
+                     form_revision=s.form_revision, opened_at=s.opened_at,
+                     invite_digest=s.invite_digest)
+                for s in rows])
+
+    @router.post('/survey-sessions/{session_id}/rotate-invite')
+    def rotate_invite(session_id: UUID, data: RotateInviteRequest,
+                      owner_id: int = Depends(owner)):
+        """Explicit owner action: old QR invalidated; existing participants remain."""
+        with session_factory() as db:
+            # Serialize rotation, join, and close on the same session row.
+            session = db.query(SurveySession).filter_by(
+                id=session_id.hex).with_for_update().first()
+            if session is None:
+                raise HTTPException(404, detail='survey_session_not_found')
+            form = db.query(SurveyForm).filter_by(
+                id=session.form_id, owner_id=owner_id).first()
+            if form is None:
+                raise HTTPException(404, detail='survey_session_not_found')
+            if session.status != 'open':
+                raise HTTPException(409, detail='survey_session_closed')
+            if not compare_digest(session.invite_digest, data.expected_invite_digest):
+                raise HTTPException(409, detail='survey_invite_changed')
+            invite = token_urlsafe(32)
+            session.invite_digest = sha256(invite.encode()).hexdigest()
+            db.commit()
+            return dict(session_id=session.id, status=session.status,
+                        invite=invite, invite_digest=session.invite_digest,
+                        previous_invite_invalidated=True,
+                        existing_participants_preserved=True)
 
     @router.get('/survey-invites/{invite}')
     def public_survey(invite: str):

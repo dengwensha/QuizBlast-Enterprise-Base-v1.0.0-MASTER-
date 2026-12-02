@@ -191,6 +191,63 @@ class SurveyInviteAcceptance(unittest.TestCase):
         code, replay = self.req('POST', path, dict(join_key=first_key))
         self.assertEqual((code, replay), (200, first))
 
+    def test_host_f5_recovers_session_then_rotates_invite_without_losing_participant(self):
+        from hashlib import sha256
+        form, session = self.create_session()
+        path = '/surveys/' + form['id'] + '/sessions'
+        status, listing = self.req('GET', path, token=self.tokens[0])
+        self.assertEqual(status, 200, listing)
+        self.assertEqual(len(listing['items']), 1)
+        saved = listing['items'][0]
+        self.assertEqual(saved['session_id'], session['session_id'])
+        self.assertNotIn('invite', saved)
+        self.assertNotIn('display_key', saved)
+        self.assertEqual(saved['invite_digest'], sha256(session['invite'].encode()).hexdigest())
+        self.assertEqual(self.req('GET', path, token=self.tokens[1])[0], 404)
+        self.assertEqual(self.req('GET', path)[0], 401)
+
+        old_url = '/survey-invites/' + session['invite']
+        key = token_urlsafe(32)
+        joined_code, participant = self.req('POST', old_url + '/join',
+                                           dict(join_key=key))
+        self.assertEqual(joined_code, 200, participant)
+        endpoint = '/survey-sessions/' + session['session_id'] + '/rotate-invite'
+        body = dict(expected_invite_digest=saved['invite_digest'])
+        self.assertEqual(self.req('POST', endpoint, body)[0], 401)
+        self.assertEqual(self.req('POST', endpoint, body, self.tokens[1])[0], 404)
+        code, rotated = self.req('POST', endpoint, body, self.tokens[0])
+        self.assertEqual(code, 200, rotated)
+        self.assertTrue(rotated['previous_invite_invalidated'])
+        self.assertTrue(rotated['existing_participants_preserved'])
+        self.assertNotEqual(rotated['invite'], session['invite'])
+        self.assertEqual(self.req('GET', old_url)[0], 404)
+        self.assertEqual(self.req('POST', old_url + '/join',
+                                  dict(join_key=key))[0], 404)
+        self.assertEqual(self.req('POST', endpoint, body, self.tokens[0])[0], 409)
+        new_url = '/survey-invites/' + rotated['invite']
+        self.assertEqual(self.req('GET', new_url)[0], 200)
+        status, same = self.req('POST', new_url + '/join', dict(join_key=key))
+        self.assertEqual((status, same), (200, participant))
+        status, me = self.req('GET', '/survey-sessions/' + session['session_id'] + '/me',
+                              token=participant['participant_token'])
+        self.assertEqual(status, 200, me)
+        self.assertEqual(me['participant_id'], participant['participant_id'])
+        with main.db_session() as db:
+            self.assertEqual(db.query(main.SurveyParticipant).filter_by(
+                session_id=session['session_id']).count(), 1)
+
+    def test_host_cannot_rotate_closed_session(self):
+        form, session = self.create_session()
+        path = '/surveys/' + form['id'] + '/sessions'
+        code, listing = self.req('GET', path, token=self.tokens[0])
+        self.assertEqual(code, 200)
+        digest = listing['items'][0]['invite_digest']
+        self.assertEqual(self.req('POST', '/survey-sessions/' + session['session_id'] + '/close',
+                                  token=self.tokens[0])[0], 200)
+        self.assertEqual(self.req('POST',
+            '/survey-sessions/' + session['session_id'] + '/rotate-invite',
+            dict(expected_invite_digest=digest), self.tokens[0])[0], 409)
+
     def test_isolation_from_live_poll_join_quota_and_bad_key(self):
         _, session = self.create_session()
         url = '/survey-invites/' + session['invite'] + '/join'
