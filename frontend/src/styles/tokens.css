@@ -1,23 +1,24 @@
 :root {
-  --qb-primary-50: #eff8ff;
-  --qb-primary-100: #dceeff;
-  --qb-primary-200: #b9dcff;
-  --qb-primary-400: #4da3ff;
-  --qb-primary-500: #2684ff;
-  --qb-primary-600: #1769d2;
-  --qb-primary-700: #1455a8;
-  --qb-navy-900: #102a43;
-  --qb-background: #f5f9fc;
+  --qb-primary-50: #eff6ff;
+  --qb-primary-100: #dbeafe;
+  --qb-primary-200: #bfdbfe;
+  --qb-primary-400: #60a5fa;
+  --qb-primary-500: #2563eb;
+  --qb-primary-600: #1d4ed8;
+  --qb-primary-700: #1e40af;
+  --qb-navy-900: #102b70;
+  --qb-background: #f5f9ff;
   /* UI-10A: shared Home / Ready Quizzes surface language. */
   --qb-page-background: radial-gradient(circle at 88% 6%, var(--qb-primary-100), transparent 42%), linear-gradient(160deg, var(--qb-primary-50), var(--qb-background) 65%);
+  /* UI-NEXT-01A: Hybrid Enterprise light surfaces and brand palette. */
   --qb-card-outline: #d2e5fb;
   --qb-card-shadow: 0 8px 24px rgb(35 90 156 / 8%);
   --qb-surface: #ffffff;
-  --qb-surface-subtle: #eff6fb;
+  --qb-surface-subtle: #eff6ff;
   --qb-border: #d8e4ed;
   --qb-text-primary: #102a43;
   --qb-text-secondary: #526777;
-  --qb-text-muted: #7b8d9a;
+  --qb-text-muted: #526777;
   --qb-success: #1f9d68;
   --qb-warning: #d99016;
   --qb-danger: #d64545;
