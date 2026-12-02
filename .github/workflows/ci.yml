@@ -132,6 +132,7 @@ jobs:
             app.tests.test_survey_drafts
             app.tests.test_survey_excel
             app.tests.test_survey_invites
+            app.tests.test_survey_answer_integrity
             app.tests.test_poll_excel_preview
             app.tests.test_event_sessions
             app.tests.test_events
