@@ -144,6 +144,11 @@ class SurveyInviteAcceptance(unittest.TestCase):
             'POST', '/survey-sessions/' + session['session_id'] + '/close',
             token=self.tokens[0])
         self.assertEqual(code, 200, closed)
+        # An owner retry after a lost HTTP response must not change the outcome.
+        retry_code, retry = self.req(
+            'POST', '/survey-sessions/' + session['session_id'] + '/close',
+            token=self.tokens[0])
+        self.assertEqual((retry_code, retry), (200, closed))
         self.assertEqual(self.req('GET', '/survey-invites/' + session['invite'])[0], 404)
         self.assertEqual(self.req('POST', url, dict(join_key=key))[0], 404)
         self.assertEqual(self.req('POST', '/survey-sessions/' + session['session_id'] + '/close',
@@ -153,6 +158,38 @@ class SurveyInviteAcceptance(unittest.TestCase):
         with main.db_session() as db:
             self.assertEqual(db.query(main.SurveyParticipant).filter_by(
                 session_id=session['session_id']).count(), 1)
+
+    def test_cross_session_credential_and_validation_rejected(self):
+        _, one = self.create_session()
+        _, two = self.create_session()
+        code, joined = self.req(
+            'POST', '/survey-invites/' + one['invite'] + '/join',
+            dict(join_key=token_urlsafe(32)))
+        self.assertEqual(code, 200, joined)
+        status, _ = self.req(
+            'GET', '/survey-sessions/' + two['session_id'] + '/me',
+            token=joined['participant_token'])
+        self.assertEqual(status, 401)
+        code, _ = self.req('GET', '/survey-sessions/not-a-uuid/me')
+        self.assertEqual(code, 422)
+        code, _ = self.req(
+            'POST', '/survey-invites/' + one['invite'] + '/join',
+            dict(join_key=token_urlsafe(32), unexpected='forbidden'))
+        self.assertEqual(code, 422)
+
+    def test_survey_join_quota_blocks_new_but_not_existing_identity(self):
+        _, session = self.create_session()
+        path = '/survey-invites/' + session['invite'] + '/join'
+        first_key = token_urlsafe(32)
+        code, first = self.req('POST', path, dict(join_key=first_key))
+        self.assertEqual(code, 200, first)
+        for _ in range(main.POLL_JOIN_MAX_NEW_IDENTITIES - 1):
+            code, result = self.req('POST', path, dict(join_key=token_urlsafe(32)))
+            self.assertEqual(code, 200, result)
+        code, result = self.req('POST', path, dict(join_key=token_urlsafe(32)))
+        self.assertEqual(code, 429, result)
+        code, replay = self.req('POST', path, dict(join_key=first_key))
+        self.assertEqual((code, replay), (200, first))
 
     def test_isolation_from_live_poll_join_quota_and_bad_key(self):
         _, session = self.create_session()

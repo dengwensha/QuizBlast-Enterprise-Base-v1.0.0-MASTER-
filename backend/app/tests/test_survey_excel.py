@@ -148,6 +148,17 @@ class SurveyExcelAcceptance(unittest.TestCase):
             self.assertEqual(db.query(main.PollDefinition).filter_by(owner_id=user_id).count(), 2)
             self.assertEqual(db.query(main.SurveyForm).filter_by(owner_id=user_id).count(), 1)
 
+    def test_blank_title_rejected_422_without_writes(self):
+        valid = workbook([['Valid question?', 'Yes', 'No']])
+        status, response = self.upload(
+            valid, '/surveys/import/commit', title='   ')
+        self.assertEqual(status, 422, response)
+        self.assertEqual(response['detail'], 'survey_import_form_invalid')
+        with main.db_session() as db:
+            owner_id = db.query(main.User.id).filter_by(email=self.email).scalar()
+            self.assertEqual(db.query(main.SurveyForm).filter_by(owner_id=owner_id).count(), 0)
+            self.assertEqual(db.query(main.SurveyImportBatch).filter_by(owner_id=owner_id).count(), 0)
+
     def test_invalid_and_untrusted_file_cannot_write_partial_form(self):
         invalid = workbook([['Good?', 'A', 'B'], ['Broken?', 'YES', ' yes ']])
         preview_code, preview = self.upload(invalid)

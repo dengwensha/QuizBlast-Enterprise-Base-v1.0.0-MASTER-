@@ -170,8 +170,11 @@ def create_survey_invite_router(session_factory, User, SurveyForm,
                 id=session.form_id, owner_id=owner_id).first()
             if form is None:
                 raise HTTPException(404, detail='survey_session_not_found')
+            if session.status == 'closed':
+                # Idempotent owner retry after a lost/timeout response.
+                return dict(session_id=session.id, status='closed')
             if session.status != 'open':
-                raise HTTPException(409, detail='survey_session_closed')
+                raise HTTPException(409, detail='survey_session_invalid_state')
             from datetime import datetime, timezone
             session.status = 'closed'
             session.closed_at = datetime.now(timezone.utc)

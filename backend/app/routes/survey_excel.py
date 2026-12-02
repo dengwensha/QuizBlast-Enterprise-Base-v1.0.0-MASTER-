@@ -1,6 +1,7 @@
 """Owner-only Excel-to-Survey-Form import using the Live Poll hardened parser."""
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from sqlalchemy.exc import IntegrityError
+from pydantic import ValidationError
 
 from app.routes.poll_excel import validate_upload
 from app.schemas.surveys import SurveyCreate
@@ -36,10 +37,14 @@ def create_survey_excel_router(session_factory, User, SurveyForm, SurveyQuestion
                 errors=parsed['errors']))
         # Reuse per-question PollCreate validation through SurveyCreate.
         # Do not trust a supplied list of items or client-reported row count.
-        form = SurveyCreate.model_validate(dict(
-            title=title, questions=[dict(question=item['question'],
-                                         options=item['options'])
-                                    for item in parsed['items']]))
+        try:
+            form = SurveyCreate.model_validate(dict(
+                title=title, questions=[dict(question=item['question'],
+                                             options=item['options'])
+                                        for item in parsed['items']]))
+        except ValidationError:
+            # Form fields (e.g. whitespace-only title) are user errors, never 500s.
+            raise HTTPException(422, detail='survey_import_form_invalid')
         digest = parsed['_file_digest']
         with session_factory() as db:
             existing = db.query(SurveyImportBatch).filter_by(
