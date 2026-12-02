@@ -199,6 +199,12 @@ while not connected:
                 connection.execute(text(f'ALTER TABLE event_decks ADD COLUMN agenda_unlinked_since {ddl_type} NULL'))
         connected=True
         print('PostgreSQL connected.')
+    except RuntimeError as e:
+        if str(e).startswith('survey_integrity_'):
+            # A schema/data integrity mismatch is not a transient DB outage.
+            raise
+        print('Waiting PostgreSQL...', e)
+        time.sleep(2)
     except Exception as e:
         print('Waiting PostgreSQL...', e)
         time.sleep(2)
