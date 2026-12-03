@@ -132,13 +132,14 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
     return () => window.removeEventListener('keydown', onKey);
   });
   if (reportStep) return <EventReport token={token} eventId={eventId} stepId={reportStep} onBack={() => setReportStep(null)} />;
-  return <StageViewport enabled><main className="qb-events qb-live">
+  return <StageViewport enabled><main className="qb-events qb-live qb-live--control">
     <header className="qb-live__header"><div><p className="qb-live__eyebrow">Event Studio</p><h1>Canlı Etkinlik</h1>{live?.title && <p>{live.title}</p>}</div><button disabled={busy} onClick={onBack}>Etkinliklere Dön</button></header>
     {error && <p role="alert">{error}</p>}
     {!live && <button disabled={busy} onClick={() => perform(() => startEventLive(token, eventId))}>Programı Başlat</button>}
-    {live && <>
+    {live && <div className="qb-live__workspace">
       <Program live={live} displayKey={data.display_key} onReport={setReportStep} />
-      <div className="qb-events__actions">
+      <div className="qb-events__actions qb-live__controls">
+        <h2 className="qb-live__controls-title">Etkinlik Kontrol Alanı</h2>
         <a className="qb-live__display-link" target="_blank" rel="noopener noreferrer" href={`/#event-display=${data.display_key}`}>Program Display’ini Aç</a>
         {step && live.view === 'agenda' && <button disabled={busy} onClick={() => command('open')}>Sonraki Adımı Aç</button>}
         {live.view === 'step' && <>
@@ -164,6 +165,6 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
         </>}
         <button disabled={busy} onClick={() => perform(() => getEventLive(token, eventId))}>Güncel Durumu Yükle</button>
       </div>
-    </>}
+    </div>}
   </main></StageViewport>;
 }
