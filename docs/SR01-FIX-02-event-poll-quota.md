@@ -1,0 +1,5 @@
+# SR01-FIX-02 — Event Poll quota
+
+Default remains 30 new identities per observed IP per poll session per 60 seconds. For the 100-attendee event set POLL_JOIN_MAX_NEW_IDENTITIES=200 and POLL_JOIN_WINDOW_SECONDS=60 in the selected deployment environment (Compose .env or Render service environment). Recreate the backend after changing configuration; do not change a running event. Do not disable the limiter or relax proxy trust. Existing idempotent join and vote behavior unchanged. Restore the normal default after the event.
+
+CI additionally exercises the existing registration boundary test with 200 identities, rejection of identity 201, replay of existing identity and independent session. This is an isolated sequential test, not proof of target-host concurrent capacity. Verify 100 simultaneous same-IP joins and votes, zero 429, matching Host/Display totals, and target proxy IP handling before acceptance. The event environment has not been configured or deployed. The P0 credential migration and external port probe remain open.
