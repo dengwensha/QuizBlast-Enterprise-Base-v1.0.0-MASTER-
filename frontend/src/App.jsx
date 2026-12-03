@@ -396,7 +396,31 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   };
 
   // Anonymous Player and read-only Display are allowed; Host/Admin still require authentication.
-  if(!user && mode !== 'player' && mode !== 'display') return <div style={styles.splash}><div style={styles.joinCard}><h1>QuizBlast 🚀</h1><h2>{authMode==='login'?'Giriş Yap':'Kayıt Ol'}</h2><input placeholder="E-posta" value={authEmail} onChange={e=>setAuthEmail(e.target.value)} style={styles.input}/><input placeholder="Şifre" type="password" value={authPassword} onChange={e=>setAuthPassword(e.target.value)} style={styles.input}/><button onClick={authMode==='login'?login:register} style={styles.joinButton}>{authMode==='login'?'Giriş Yap':'Kayıt Ol'}</button><button onClick={()=>setAuthMode(authMode==='login'?'register':'login')} style={{...styles.joinButton,marginTop:10,background:'var(--qb-navy-900)'}}>{authMode==='login'?'Hesap oluştur':'Giriş ekranına dön'}</button><div style={{marginTop:20,paddingTop:16,borderTop:'1px solid var(--qb-primary-200)'}}><p style={{margin:'0 0 10px',fontSize:14,color:'var(--qb-text-secondary)'}}>Yarışmaya katılmak için üyelik gerekmiyor.</p><button type="button" onClick={()=>navigateMode('player')} style={{...styles.joinButton,background:'var(--qb-primary-600)',width:'100%'}}>🎮 PIN ile Üyeliksiz Katıl</button><button type="button" onClick={()=>navigateMode('display')} style={{...styles.joinButton,marginTop:10,background:'var(--qb-navy-900)',width:'100%'}}>📺 Üyeliksiz Display Bağlan</button></div></div></div>;
+  if(!user && mode !== 'player' && mode !== 'display') return (
+    <main className="qb-welcome">
+      <div className="qb-welcome__shell">
+        <section className="qb-welcome__intro">
+          <div className="qb-home__identity"><h1 className="qb-home__brand">QuizBlast</h1><span className="qb-home__edition">Enterprise</span></div>
+          <h2>Bilgiyi eğlenceye,<br />etkinliği deneyime dönüştür.</h2>
+          <p>Yarışmalar, canlı anketler ve etkileşimli etkinlikler tek platformda.</p>
+          <div className="qb-welcome__guest">
+            <p>Yarışmaya katılmak için üyelik gerekmiyor.</p>
+            <button type="button" className="qb-welcome__button qb-welcome__button--primary" onClick={()=>navigateMode('player')}>🎮 PIN ile Üyeliksiz Katıl</button>
+            <button type="button" className="qb-welcome__button" onClick={()=>navigateMode('display')}>📺 Üyeliksiz Display Bağlan</button>
+          </div>
+        </section>
+        <section className="qb-welcome__card" aria-labelledby="qb-welcome-title">
+          <h2 id="qb-welcome-title">{authMode==='login'?'Giriş Yap':'Kayıt Ol'}</h2>
+          <label htmlFor="qb-auth-email">E-posta</label>
+          <input id="qb-auth-email" placeholder="E-posta" value={authEmail} onChange={e=>setAuthEmail(e.target.value)} />
+          <label htmlFor="qb-auth-password">Şifre</label>
+          <input id="qb-auth-password" placeholder="Şifre" type="password" value={authPassword} onChange={e=>setAuthPassword(e.target.value)} />
+          <button className="qb-welcome__button qb-welcome__button--primary" onClick={authMode==='login'?login:register}>{authMode==='login'?'Giriş Yap':'Kayıt Ol'}</button>
+          <button className="qb-welcome__button" onClick={()=>setAuthMode(authMode==='login'?'register':'login')}>{authMode==='login'?'Hesap oluştur':'Giriş ekranına dön'}</button>
+        </section>
+      </div>
+    </main>
+  );
   if(!mode) return (
     <main className="qb-home">
       <div className="qb-home__shell">
