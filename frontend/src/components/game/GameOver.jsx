@@ -6,12 +6,13 @@ export default function GameOver({
   styles,
 }) {
   return (
-    <div style={styles.gameOver}>
+    <div className="qb-final" style={styles.gameOver}>
       <h1 style={styles.gameOverTitle}>GAME OVER 🎉</h1>
 
-      <div style={styles.podium}>
+      <div className="qb-final__podium" style={styles.podium}>
         {podium[1] && (
           <div
+            className="qb-final__medal qb-final__medal--silver"
             style={{
               ...styles.podiumItem,
               ...styles.podiumSilver,
@@ -27,6 +28,7 @@ export default function GameOver({
 
         {podium[0] && (
           <div
+            className="qb-final__medal qb-final__medal--gold"
             style={{
               ...styles.podiumItem,
               ...styles.podiumGold,
@@ -42,6 +44,7 @@ export default function GameOver({
 
         {podium[2] && (
           <div
+            className="qb-final__medal qb-final__medal--bronze"
             style={{
               ...styles.podiumItem,
               ...styles.podiumBronze,
@@ -56,9 +59,9 @@ export default function GameOver({
         )}
       </div>
 
-      <div style={styles.finalBoard}>
+      <div className="qb-final__board" style={styles.finalBoard}>
         {visibleLeaderboard.slice(0, finalLimit).map((p, i) => (
-          <div key={i} style={styles.finalRow}>
+          <div key={i} className="qb-final__row" style={styles.finalRow}>
             <span>
               #{i + 1} {p[0]}
             </span>

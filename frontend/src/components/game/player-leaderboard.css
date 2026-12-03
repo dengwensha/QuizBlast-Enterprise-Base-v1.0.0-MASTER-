@@ -20,3 +20,8 @@
 /* UI-08E leaderboard surface */
 .qb-player-leaderboard{border:1px solid var(--qb-primary-200);border-radius:var(--qb-radius-xl)}
 .qb-player-leaderboard__row{border-radius:var(--qb-radius-lg)}
+
+/* UI-NEXT-05: participant intermediate ranking aligned with final board. */
+.qb-player-leaderboard{border-color:var(--qb-card-outline);box-shadow:var(--qb-card-shadow)}
+.qb-player-leaderboard__row{background:var(--qb-primary-50);border-color:var(--qb-card-outline)}
+.qb-player-leaderboard__row:first-child{background:#fff7df}
