@@ -49,6 +49,24 @@ jobs:
       - name: Validate Compose configuration
         run: docker compose config --quiet
 
+      - name: Verify Compose published port isolation
+        shell: bash
+        run: |
+          set -eo pipefail
+          docker compose config --format json | python -c '
+          import json, sys
+          services = json.load(sys.stdin)["services"]
+          assert not services["postgres"].get("ports"), "PostgreSQL must not publish ports"
+          assert not services["redis"].get("ports"), "Redis must not publish ports"
+          ports = services["backend"].get("ports", [])
+          assert len(ports) == 1, "Unexpected backend port mapping"
+          p = ports[0]
+          assert p.get("host_ip") == "127.0.0.1" and str(p.get("published")) == "8001" and p.get("target") == 8000 and p.get("protocol", "tcp") == "tcp", "Backend must be loopback only"
+          ports = services["frontend"].get("ports", [])
+          assert len(ports) == 1 and str(ports[0].get("published")) == "5173" and ports[0].get("target") == 80, "Frontend mapping changed"
+          print("Compose port isolation PASS")
+          '
+
       - name: Build production images
         run: docker compose build --pull backend frontend pptx
 
