@@ -10,6 +10,9 @@ server {
     server_tokens off;
     # SR03 F-07: never log raw invite URLs, including query-string QR tokens.
     access_log off;
+    # SR02-03: upstream errors can include raw capability-bearing request URLs.
+    # Retain critical diagnostics; ordinary upstream error details are suppressed.
+    error_log /dev/stderr crit;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
