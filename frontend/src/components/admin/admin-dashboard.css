@@ -28,3 +28,19 @@
 .qb-admin__question-field input,.qb-admin__question-field select{display:block;width:100%;margin-top:8px!important}
 .qb-admin__question-submit{background:var(--qb-primary-600)!important;border-radius:14px!important;min-height:48px}
 @media(max-width:640px){.qb-admin__answer-grid,.qb-admin__question-settings{grid-template-columns:minmax(0,1fr)}.qb-admin__question-submit{width:100%}}
+
+/* UI-NEXT-09A: existing quiz selection and question management, Admin scope only. */
+.qb-admin__quiz-create,.qb-admin__quiz-select{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.qb-admin__quiz-create h2,.qb-admin__quiz-select h2{flex-basis:100%;margin-bottom:4px}
+.qb-admin__quiz-create>input,.qb-admin__quiz-select>select{flex:1 1 260px;width:auto!important;min-width:0;margin:0!important}
+.qb-admin__quiz-create>button,.qb-admin__quiz-select>button{margin:0!important;min-height:48px;border-radius:12px!important}
+.qb-admin__quiz-create-action{background:var(--qb-primary-600)!important}
+.qb-admin .qb-question-list__item{min-width:0;box-sizing:border-box;overflow-wrap:anywhere;border:1px solid var(--qb-card-outline);border-radius:16px!important;background:var(--qb-surface)!important;box-shadow:none!important;padding:18px!important}
+.qb-admin .qb-question-list__item>div:first-child{min-width:0}
+.qb-admin .qb-question-list__item h3{color:var(--qb-navy-900);font-size:clamp(17px,2vw,22px);line-height:1.4}
+.qb-admin .qb-question-list__item ol{padding-inline-start:28px}
+.qb-admin .qb-question-list__option{padding:8px 10px;border-radius:8px;background:var(--qb-primary-50);color:var(--qb-text-primary)!important}
+.qb-admin .qb-question-list__option[data-correct="true"]{background:#ecfdf5;color:#166534!important}
+.qb-admin .qb-question-list__actions{align-items:center}
+.qb-admin .qb-question-list__actions button{border-radius:10px!important}
+@media(max-width:640px){.qb-admin__quiz-create>input,.qb-admin__quiz-select>select{flex-basis:100%}.qb-admin__quiz-create>button,.qb-admin__quiz-select>button{width:100%}.qb-admin .qb-question-list__item{padding:12px!important}}
