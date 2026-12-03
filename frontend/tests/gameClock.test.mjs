@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { localDeadlineFromMessage, remainingFromDeadline } from "../src/utils/gameClock.js";
+import { localDeadlineFromMessage, remainingFromDeadline, questionProgressPercent } from "../src/utils/gameClock.js";
 
 test("different browser callback delays do not extend the server deadline", () => {
   const end = 1020;
@@ -33,4 +33,17 @@ test("pause fallback has frozen whole seconds and resume establishes a new deadl
 test("remaining time never drops below zero", () => {
   assert.equal(remainingFromDeadline(1000, 5000), 0);
   assert.equal(remainingFromDeadline(null, 5000), 0);
+});
+
+test("question progress uses configured duration and clamps bounds", () => {
+  for (const duration of [10, 15, 30]) {
+    assert.equal(questionProgressPercent(duration, duration), 100);
+    assert.equal(questionProgressPercent(duration / 2, duration), 50);
+    assert.equal(questionProgressPercent(duration + 1, duration), 100);
+    assert.equal(questionProgressPercent(0, duration), 0);
+    assert.equal(questionProgressPercent(-1, duration), 0);
+  }
+  assert.equal(questionProgressPercent(7, 0), 0);
+  assert.equal(questionProgressPercent(NaN, 30), 0);
+  assert.equal(questionProgressPercent(7, 30), 7 / 30 * 100);
 });

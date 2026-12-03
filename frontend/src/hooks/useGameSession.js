@@ -58,6 +58,7 @@ export function useGameSession({
   const [questionResult, setQuestionResult] = useState(null);
   const [gameStage, setGameStage] = useState("lobby");
   const [timeLeft, setTimeLeft] = useState(0);
+  const [questionDuration, setQuestionDuration] = useState(15);
   const questionDeadlineRef = useRef(null);
   const countdownPreviousRef = useRef(null);
   const [answered, setAnswered] = useState(false);
@@ -80,6 +81,7 @@ export function useGameSession({
     setQuestionResult(null);
     setGameStage("lobby");
     setTimeLeft(0);
+    setQuestionDuration(15);
     questionDeadlineRef.current = null;
     countdownPreviousRef.current = null;
     setAnswered(false);
@@ -270,6 +272,8 @@ export function useGameSession({
         setCurrentQuestionIndex(data.index || 0);
         setTotalQuestions(data.question_count || 0);
         setQuestionIsSnapshot(data.is_snapshot === true);
+        setQuestionDuration(Number.isFinite(data.question_duration) && data.question_duration > 0
+          ? data.question_duration : (data.is_snapshot !== true && Number.isFinite(data.time) && data.time > 0 ? data.time : 15));
         // A monotonic local deadline anchored to the server's absolute deadline
         // prevents browser timer callbacks from accumulating drift.
         const localDeadline = !data.paused
@@ -459,6 +463,7 @@ export function useGameSession({
     questionResult,
     gameStage,
     timeLeft,
+    questionDuration,
     answered,
     gameOver,
     paused,
