@@ -397,7 +397,43 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
 
   // Anonymous Player and read-only Display are allowed; Host/Admin still require authentication.
   if(!user && mode !== 'player' && mode !== 'display') return <div style={styles.splash}><div style={styles.joinCard}><h1>QuizBlast 🚀</h1><h2>{authMode==='login'?'Giriş Yap':'Kayıt Ol'}</h2><input placeholder="E-posta" value={authEmail} onChange={e=>setAuthEmail(e.target.value)} style={styles.input}/><input placeholder="Şifre" type="password" value={authPassword} onChange={e=>setAuthPassword(e.target.value)} style={styles.input}/><button onClick={authMode==='login'?login:register} style={styles.joinButton}>{authMode==='login'?'Giriş Yap':'Kayıt Ol'}</button><button onClick={()=>setAuthMode(authMode==='login'?'register':'login')} style={{...styles.joinButton,marginTop:10,background:'var(--qb-navy-900)'}}>{authMode==='login'?'Hesap oluştur':'Giriş ekranına dön'}</button><div style={{marginTop:20,paddingTop:16,borderTop:'1px solid var(--qb-primary-200)'}}><p style={{margin:'0 0 10px',fontSize:14,color:'var(--qb-text-secondary)'}}>Yarışmaya katılmak için üyelik gerekmiyor.</p><button type="button" onClick={()=>navigateMode('player')} style={{...styles.joinButton,background:'var(--qb-primary-600)',width:'100%'}}>🎮 PIN ile Üyeliksiz Katıl</button><button type="button" onClick={()=>navigateMode('display')} style={{...styles.joinButton,marginTop:10,background:'var(--qb-navy-900)',width:'100%'}}>📺 Üyeliksiz Display Bağlan</button></div></div></div>;
-  if(!mode) return <main className="qb-home"><div className="qb-home__shell"><header className="qb-home__header"><h1 className="qb-home__brand">QuizBlast 🚀</h1><p className="qb-home__subtitle">Multiplayer Quiz Platform</p><span className="qb-home__account">{user.email}</span></header><nav className="qb-home__grid" aria-label="QuizBlast ana menü"><button className="qb-home__action" onClick={()=>navigateMode('events')}>Etkinliklerim</button><button className="qb-home__action" onClick={()=>window.location.assign('/?poll-host=1')}>📊 Poll Studio</button><button className="qb-home__action" onClick={()=>{navigateMode('host');loadQuizzes();}}>🎤 Host Game</button><button className="qb-home__action" onClick={()=>navigateMode('player')}>🎮 Join Game</button><button className="qb-home__action" onClick={()=>navigateMode('display')}>📺 Display Screen</button><button className="qb-home__action" onClick={()=>{navigateMode('admin');loadQuizzes();}}>🧠 Admin Panel</button><button className="qb-home__action" onClick={()=>navigateMode('content')}>📚 Hazır Soru Setleri</button></nav><button className="qb-home__logout" onClick={logout}>Çıkış Yap</button></div></main>;
+  if(!mode) return (
+    <main className="qb-home">
+      <div className="qb-home__shell">
+        <header className="qb-home__header">
+          <div className="qb-home__identity">
+            <h1 className="qb-home__brand">QuizBlast</h1>
+            <span className="qb-home__edition">Enterprise</span>
+          </div>
+          <div className="qb-home__profile">
+            <span className="qb-home__account">{user.email}</span>
+            <button className="qb-home__logout" onClick={logout}>Çıkış Yap</button>
+          </div>
+        </header>
+        <section className="qb-home__hero" aria-labelledby="qb-home-hero-title">
+          <div className="qb-home__hero-copy">
+            <p className="qb-home__eyebrow">QUIZBLAST ENTERPRISE</p>
+            <h2 id="qb-home-hero-title">Bilgiyi eğlenceye,<br />etkinliği deneyime dönüştür.</h2>
+            <p className="qb-home__subtitle">Yarışmalar, canlı anketler ve etkileşimli etkinlikler tek platformda.</p>
+          </div>
+          <div className="qb-home__hero-art" aria-hidden="true">
+            <div className="qb-home__art-card"><span>?</span><div className="qb-home__art-options"><i/><i/><i/><i/></div></div>
+            <span className="qb-home__art-spark">✦</span>
+          </div>
+        </section>
+        <h2 className="qb-home__section-title">Çalışma alanın</h2>
+        <nav className="qb-home__grid" aria-label="QuizBlast ana menü">
+          <button className="qb-home__action qb-home__action--event" onClick={()=>navigateMode('events')}><span aria-hidden="true" className="qb-home__icon">📅</span><span>Etkinliklerim<small>Event Studio</small></span></button>
+          <button className="qb-home__action qb-home__action--poll" onClick={()=>window.location.assign('/?poll-host=1')}><span aria-hidden="true" className="qb-home__icon">📊</span><span>Poll Studio<small>Canlı anketler</small></span></button>
+          <button className="qb-home__action" onClick={()=>{navigateMode('host');loadQuizzes();}}><span aria-hidden="true" className="qb-home__icon">🎤</span><span>Host Game<small>Yarışma yönetimi</small></span></button>
+          <button className="qb-home__action" onClick={()=>navigateMode('player')}><span aria-hidden="true" className="qb-home__icon">🎮</span><span>Join Game<small>Yarışmaya katıl</small></span></button>
+          <button className="qb-home__action" onClick={()=>navigateMode('display')}><span aria-hidden="true" className="qb-home__icon">📺</span><span>Display Screen<small>Canlı gösterim</small></span></button>
+          <button className="qb-home__action" onClick={()=>{navigateMode('admin');loadQuizzes();}}><span aria-hidden="true" className="qb-home__icon">🧠</span><span>Admin Panel<small>İçerik yönetimi</small></span></button>
+          <button className="qb-home__action" onClick={()=>navigateMode('content')}><span aria-hidden="true" className="qb-home__icon">📚</span><span>Hazır Soru Setleri<small>Hazır içerikler</small></span></button>
+        </nav>
+      </div>
+    </main>
+  );
   if(mode==='events') return <EventStudio key={user.email} user={user} initialLiveEvent={returnEvent} onBack={()=>{setReturnEvent(null);navigateMode(null);}} onOpenHost={(session, eventId)=>{setReturnEvent(eventId || null);navigateMode('host');returnToRoom(session);}} onOpenDisplay={session=>{navigateMode('display');setRoomPin(session.pin);connectWebsocket(session.pin,'DISPLAY',undefined,session.instance_id);}} />;
   if(mode==='content') return <ContentLibrary onBack={()=>navigateMode(null)} onPlay={playPublishedSet} onCopy={copyPublishedSet} />;
   if(mode==='admin') return <AdminView styles={styles} admin={admin} {...{quizzes,selectedQuizId,setSelectedQuizId,selectedQuestions,importExcel,commitImport,importPreview,importing,importSummary,setMode:navigateMode}} />;
