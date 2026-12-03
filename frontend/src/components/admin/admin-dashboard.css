@@ -1,0 +1,14 @@
+/* UI-NEXT-08A: scoped Admin shell and existing dashboard sections. */
+.qb-admin{background:var(--qb-page-background)!important;color:var(--qb-text-primary)}
+.qb-admin__header{background:var(--qb-surface)!important;color:var(--qb-navy-900)!important;border-bottom:1px solid var(--qb-card-outline);justify-content:space-between!important;padding:clamp(16px,3vw,32px)!important;box-sizing:border-box}
+.qb-admin__header h1{font-size:clamp(24px,3vw,36px);margin:0;letter-spacing:-.035em;overflow-wrap:anywhere}
+.qb-admin__header button{min-height:44px;border:1px solid var(--qb-primary-200)!important;background:var(--qb-primary-50)!important;border-radius:12px!important}
+.qb-admin__content{box-sizing:border-box;max-width:1240px!important;min-width:0}
+.qb-admin__content>div{min-width:0;box-sizing:border-box;overflow-wrap:anywhere}
+.qb-admin__content>div:has(>h2){border:1px solid var(--qb-card-outline);border-radius:24px!important;box-shadow:var(--qb-card-shadow)!important}
+.qb-admin__content h2{color:var(--qb-navy-900);font-size:clamp(20px,2.5vw,26px);letter-spacing:-.025em;margin-top:0}
+.qb-admin__content input,.qb-admin__content select,.qb-admin__content textarea{box-sizing:border-box;max-width:100%;min-height:48px;background:var(--qb-surface);color:var(--qb-text-primary);border:1px solid #71859b;border-radius:12px;font:inherit}
+.qb-admin__content textarea{resize:vertical}
+.qb-admin__content button{min-height:44px;max-width:100%;overflow-wrap:anywhere}
+.qb-admin :is(button,input,select,textarea):focus-visible{outline:3px solid var(--qb-primary-600);outline-offset:2px}
+@media(max-width:560px){.qb-admin__content{padding:12px!important}.qb-admin__content>div:has(>h2){padding:18px!important;border-radius:20px!important}}
