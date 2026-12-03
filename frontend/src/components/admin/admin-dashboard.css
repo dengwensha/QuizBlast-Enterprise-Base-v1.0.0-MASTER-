@@ -12,3 +12,19 @@
 .qb-admin__content button{min-height:44px;max-width:100%;overflow-wrap:anywhere}
 .qb-admin :is(button,input,select,textarea):focus-visible{outline:3px solid var(--qb-primary-600);outline-offset:2px}
 @media(max-width:560px){.qb-admin__content{padding:12px!important}.qb-admin__content>div:has(>h2){padding:18px!important;border-radius:20px!important}}
+
+/* UI-NEXT-08B: manual question editor, existing save and validation unchanged. */
+.qb-admin__question-editor>textarea,.qb-admin__question-editor>input{display:block;width:100%;border-color:#71859b}
+.qb-admin__question-editor>textarea{padding:14px;line-height:1.5}
+.qb-admin__answer-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0 20px}
+.qb-admin__answer{--qb-option-accent:var(--qb-answer-a);display:flex;align-items:center;gap:10px;min-width:0;padding:10px;border:1px solid var(--qb-card-outline);border-inline-start:4px solid var(--qb-option-accent);border-radius:14px;background:var(--qb-primary-50)}
+.qb-admin__answer[data-option="1"]{--qb-option-accent:var(--qb-answer-b)}
+.qb-admin__answer[data-option="2"]{--qb-option-accent:var(--qb-answer-c)}
+.qb-admin__answer[data-option="3"]{--qb-option-accent:var(--qb-answer-d)}
+.qb-admin__answer-letter{display:grid;place-items:center;flex:0 0 32px;height:32px;border:2px solid var(--qb-option-accent);border-radius:10px;background:var(--qb-surface);color:var(--qb-navy-900);font-weight:750}
+.qb-admin__answer input{width:100%!important;min-width:0;flex:1;margin:0!important}
+.qb-admin__question-settings{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;margin-bottom:12px}
+.qb-admin__question-field{display:block;min-width:0;color:var(--qb-text-secondary);font-weight:650}
+.qb-admin__question-field input,.qb-admin__question-field select{display:block;width:100%;margin-top:8px!important}
+.qb-admin__question-submit{background:var(--qb-primary-600)!important;border-radius:14px!important;min-height:48px}
+@media(max-width:640px){.qb-admin__answer-grid,.qb-admin__question-settings{grid-template-columns:minmax(0,1fr)}.qb-admin__question-submit{width:100%}}
