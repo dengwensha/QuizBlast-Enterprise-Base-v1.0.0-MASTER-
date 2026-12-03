@@ -14,7 +14,7 @@ export default function EventReport({ token, eventId, stepId, onBack }) {
     return () => { current = false; };
   }, [token, eventId, stepId]);
   const format = value => new Date(value).toLocaleString('tr-TR');
-  return <main className="qb-events">
+  return <main className="qb-events qb-event-report">
     <header><h1>Etkinlik Raporu</h1><button onClick={onBack}>Oturuma Dön</button></header>
     {error && <p role="alert">{error}</p>}
     {!report && !error && <p role="status">Rapor yükleniyor…</p>}
