@@ -21,3 +21,17 @@
 /* UI-08D lobby finish */
 .qb-player-lobby__card,.qb-player-lobby__players{border-color:var(--qb-primary-200);border-radius:var(--qb-radius-xl)}
 .qb-player-lobby__player{background:var(--qb-surface);border-radius:var(--qb-radius-lg)}
+
+/* UI-NEXT-03B: light participant lobby, without changing live roster behavior. */
+.qb-player-lobby{width:min(100%,760px);gap:16px}
+.qb-player-lobby__card,.qb-player-lobby__players{min-width:0;border-color:var(--qb-card-outline);border-radius:24px;box-shadow:var(--qb-card-shadow)}
+.qb-player-lobby__card{background:linear-gradient(150deg,var(--qb-surface) 45%,var(--qb-primary-50));padding:clamp(20px,5vw,40px)}
+.qb-player-lobby__eyebrow{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;background:#ecfdf5;color:#166534;border-radius:var(--qb-radius-full);letter-spacing:.02em;text-transform:none}
+.qb-player-lobby__eyebrow::before{content:"";width:8px;height:8px;border-radius:50%;background:#16a34a;flex:none}
+.qb-player-lobby__title{letter-spacing:-.035em}
+.qb-player-lobby__identity span{min-width:0;max-width:100%;box-sizing:border-box;background:var(--qb-surface);overflow-wrap:anywhere}
+.qb-player-lobby__identity strong{color:var(--qb-navy-900)}
+.qb-player-lobby__players-heading span{padding-inline:8px;box-sizing:border-box}
+.qb-player-lobby__roster{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.qb-player-lobby__player{min-width:0;background:var(--qb-primary-50);border-color:var(--qb-card-outline);padding:12px 14px}
+@media(max-width:480px){.qb-player-lobby{gap:12px}.qb-player-lobby__card,.qb-player-lobby__players{padding:20px 16px;border-radius:20px}.qb-player-lobby__roster{grid-template-columns:1fr}.qb-player-lobby__player{padding:10px 12px}}
