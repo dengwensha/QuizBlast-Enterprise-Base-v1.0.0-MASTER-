@@ -35,3 +35,8 @@
 @media (max-width: 480px) {
   .qb-invitation-share__actions > * { flex: 1 1 100%; }
 }
+
+/* UI-NEXT-07B: shared invitation action surfaces. */
+.qb-invitation-share__actions>*{border-radius:12px;font-size:clamp(14px,2vw,18px);overflow-wrap:anywhere}
+.qb-invitation-share__actions>a[href^="https://wa.me/"]{background:#ecfdf5;border-color:#a7d8be;color:#166534}
+.qb-invitation-share__manual{border-color:#71859b;border-radius:12px;background:var(--qb-surface);color:var(--qb-text-primary)}
