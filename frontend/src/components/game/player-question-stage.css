@@ -36,3 +36,21 @@
 .qb-player-question__card{border-color:var(--qb-primary-200);border-radius:var(--qb-radius-xl)}
 .qb-player-question__timer{font-variant-numeric:tabular-nums}
 .qb-player-question .qb-answer{border-radius:var(--qb-radius-lg);line-height:1.35}
+
+/* UI-NEXT-03C: light question surface, preserve timer and answer behavior. */
+.qb-player-question{gap:18px}
+.qb-player-question__card{background:linear-gradient(150deg,var(--qb-surface) 65%,var(--qb-primary-50));border-color:var(--qb-card-outline);border-radius:24px;box-shadow:var(--qb-card-shadow)}
+.qb-player-question__meta span{padding:6px 12px;border-radius:var(--qb-radius-full);background:var(--qb-primary-50);border:1px solid var(--qb-primary-200)}
+.qb-player-question__title{letter-spacing:-.025em}
+.qb-player-question__timer{background:var(--qb-primary-50);color:var(--qb-primary-700);border:3px solid var(--qb-primary-500);box-sizing:border-box}
+.qb-player-question__progress{height:10px}
+.qb-player-question .qb-answer{border-radius:20px;box-shadow:var(--qb-shadow-1)}
+/* Keep category hues but use dark text where the existing fill is too light for white. */
+.qb-player-question .qb-answer--1{background:#3478f6;color:#071e3d}
+.qb-player-question .qb-answer--2{background:#805ad5;color:#fff}
+.qb-player-question .qb-answer--3{background:#f59e42;color:#102a43}
+.qb-player-question .qb-answer--4{background:#2fa36b;color:#102a43}
+.qb-player-question .qb-answer:not(:disabled):hover{filter:none}
+.qb-player-question .qb-answer:disabled{opacity:.65;box-shadow:none}
+.qb-player-question__pause-status{background:#fff8e8;border-color:var(--qb-warning)}
+@media(max-width:640px){.qb-player-question{gap:12px}.qb-player-question__card{border-radius:20px}.qb-player-question__progress{height:8px}.qb-player-question .qb-answer{border-radius:16px}}
