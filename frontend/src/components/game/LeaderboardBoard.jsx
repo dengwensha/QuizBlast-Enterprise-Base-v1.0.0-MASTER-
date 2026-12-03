@@ -3,7 +3,7 @@ import "./leaderboard-board.css";
 
 export default function LeaderboardBoard({ visibleLeaderboard, live = false, styles }) {
   return (
-    <div style={live ? styles.liveBoard : styles.board}>
+    <div className="qb-display-leaderboard" style={live ? styles.liveBoard : styles.board}>
       <h2>🏆 Leaderboard</h2>
 
       {visibleLeaderboard.map((p, i) => (
