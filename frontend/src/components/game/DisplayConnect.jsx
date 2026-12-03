@@ -2,8 +2,8 @@ import React from "react";
 
 export default function DisplayConnect({ roomPin, setRoomPin, connectDisplay, setMode, styles }) {
   return (
-    <div style={styles.splash}>
-      <div style={styles.joinCard}>
+    <div className="qb-display-connect" style={styles.splash}>
+      <div className="qb-display-connect__card" style={styles.joinCard}>
         <h1>📺 Display Screen</h1>
 
         <input

@@ -10,10 +10,11 @@ export default function ResultReveal({
   const correctText = options[correctIndex];
 
   return (
-    <div style={live ? styles.liveResultCard : styles.card}>
+    <div className="qb-display-result" style={live ? styles.liveResultCard : styles.card}>
       <h2 style={live ? styles.liveResultTitle : undefined}>Doğru Cevap</h2>
 
       <div
+        className="qb-display-result__correct"
         style={{
           ...(live ? styles.liveCorrectAnswer : styles.correctAnswer),
           background: optionColors[correctIndex] || "var(--qb-primary-600)",
@@ -30,13 +31,14 @@ export default function ResultReveal({
         const width = `${(count / maxCount) * 100}%`;
 
         return (
-          <div key={i} style={styles.resultRow}>
+          <div key={i} className="qb-display-result__row" style={styles.resultRow}>
             <div style={live ? styles.liveResultLabel : styles.resultLabel}>
               <b>{String.fromCharCode(65 + i)})</b> {options[i]} → {count} kişi
             </div>
 
-            <div style={styles.resultBarOuter}>
+            <div className="qb-display-result__bar" style={styles.resultBarOuter}>
               <div
+                className="qb-display-result__value"
                 style={{
                   ...styles.resultBarInner,
                   width,
