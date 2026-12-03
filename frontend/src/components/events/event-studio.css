@@ -67,3 +67,28 @@
 .qb-events--studio form input{min-height:48px;border-color:#71859b;border-radius:12px}
 .qb-events--studio form label{font-weight:600}
 @media(max-width:480px){.qb-events--studio{padding:12px}.qb-events--studio .qb-events__panel{padding:16px}.qb-events--studio .qb-events__grid{gap:12px}}
+
+/* UI-NEXT-06C: event session, report and remote only. */
+.qb-event-session,.qb-event-report,.qb-event-remote{box-sizing:border-box}
+.qb-event-session header,.qb-event-report header,.qb-event-remote h1{padding:clamp(18px,3vw,32px);border:1px solid var(--qb-card-outline);border-radius:24px;background:linear-gradient(125deg,var(--qb-surface),var(--qb-primary-100));color:var(--qb-navy-900);margin-bottom:20px;box-shadow:var(--qb-card-shadow)}
+.qb-event-session header h1,.qb-event-report header h1{margin:0;letter-spacing:-.025em}
+.qb-event-session .qb-events__panel,.qb-event-report .qb-events__panel{margin-top:18px;border-color:var(--qb-card-outline);border-radius:24px;box-shadow:var(--qb-card-shadow);min-width:0}
+.qb-event-session h2,.qb-event-report h2{color:var(--qb-navy-900)}
+.qb-event-session select{min-height:48px;border-color:#71859b;border-radius:12px}
+.qb-event-session button,.qb-event-report button,.qb-event-remote button{min-height:44px;border-radius:12px}
+.qb-event-session .qb-events__panel>p[role="status"]{display:inline-block;padding:8px 14px;border-radius:999px;background:var(--qb-primary-50);color:var(--qb-primary-700);font-weight:700}
+.qb-event-report table{width:100%;border-collapse:separate;border-spacing:0 6px;table-layout:fixed;text-align:left}
+.qb-event-report caption{font-weight:700;font-size:1.2rem;color:var(--qb-navy-900);text-align:left;padding:12px 0}
+.qb-event-report th,.qb-event-report td{padding:12px 10px;overflow-wrap:anywhere}
+.qb-event-report th:first-child{width:16%}
+.qb-event-report th:last-child{width:26%}
+.qb-event-report th:last-child,.qb-event-report td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.qb-event-report tbody td{background:var(--qb-primary-50)}
+.qb-event-report tbody tr:first-child td{background:#fff7df}
+.qb-event-report tbody td:first-child{border-radius:12px 0 0 12px}
+.qb-event-report tbody td:last-child{border-radius:0 12px 12px 0;font-weight:700}
+.qb-event-remote{max-width:560px}
+.qb-event-remote p[aria-live]{padding:24px;text-align:center;background:var(--qb-surface);border:1px solid var(--qb-card-outline);border-radius:20px;font-size:clamp(20px,5vw,32px);font-weight:700;color:var(--qb-navy-900)}
+.qb-event-remote .qb-events__actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.qb-event-remote .qb-events__actions button{min-height:72px;overflow-wrap:anywhere}
+@media(max-width:480px){.qb-event-session,.qb-event-report,.qb-event-remote{padding:12px}.qb-event-report .qb-events__panel,.qb-event-session .qb-events__panel{padding:14px}.qb-event-report th,.qb-event-report td{padding:9px 6px}}

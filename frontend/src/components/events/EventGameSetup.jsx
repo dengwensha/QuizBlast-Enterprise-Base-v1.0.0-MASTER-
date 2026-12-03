@@ -40,7 +40,7 @@ export default function EventGameSetup({ user, eventId, step, onBack, onOpenHost
   const session = state?.session;
   const joinUrl = session ? `${APP_URL}?pin=${session.pin}` : null;
   if (showReport) return <EventReport token={user.token} eventId={eventId} stepId={step?.step_id} onBack={() => setShowReport(false)} />;
-  return <main className="qb-events">
+  return <main className="qb-events qb-event-session">
     <header><h1>Quiz ve Oturum</h1><button disabled={busy} onClick={onBack}>Etkinliklere Dön</button></header>
     {error && <p role="alert">{error}</p>}
     {busy && <p role="status">İşlem sürüyor…</p>}

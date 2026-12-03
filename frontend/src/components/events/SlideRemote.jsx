@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import './event-studio.css';
 import { slideRemoteState, moveRemoteSlide } from '../../services/eventService';
 
 export default function SlideRemote({ id, accessKeyValue }) {
@@ -26,7 +27,7 @@ export default function SlideRemote({ id, accessKeyValue }) {
     catch (e) { setSlide(null); setError(e.message); }
     finally { setBusy(false); }
   }
-  return <main className="qb-events"><h1>Slayt kumandası</h1>
+  return <main className="qb-events qb-event-remote"><h1>Slayt kumandası</h1>
     {error && <p role="alert">{error}</p>}
     <p aria-live="polite">{slide ? `Slayt ${slide.page + 1} / ${slide.page_count}` : !error && 'Bağlanıyor…'}</p>
     <div className="qb-events__actions">
