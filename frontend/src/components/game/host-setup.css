@@ -32,3 +32,20 @@
 .qb-host-setup__header h1{margin:0;color:var(--qb-navy-900);font-size:clamp(25px,3vw,36px)}
 .qb-host-setup__panel label{display:block;font-weight:650;color:var(--qb-text-secondary)}
 @media(max-width:560px){.qb-host-setup__content{padding:20px 16px}.qb-host-setup__panel{padding:20px}}
+
+/* UI-NEXT-07A: Hybrid Enterprise Host preparation; no interaction changes. */
+.qb-host-setup{background:var(--qb-page-background)}
+.qb-host-setup__header{background:var(--qb-surface);border-bottom-color:var(--qb-card-outline)}
+.qb-host-setup__header h1{letter-spacing:-.035em}
+.qb-host-setup__content{width:min(100%,1240px);gap:20px}
+.qb-host-setup__panel{border-color:var(--qb-card-outline);border-radius:24px;box-shadow:var(--qb-card-shadow)}
+.qb-host-setup__panel h2{letter-spacing:-.025em}
+.qb-host-setup__room{background:var(--qb-primary-50);border:1px solid var(--qb-card-outline);border-radius:14px;padding:14px 16px;margin-top:10px}
+.qb-host-setup__room:last-child{border-bottom:1px solid var(--qb-card-outline)}
+.qb-host-setup__room-meta{font-weight:600;font-variant-numeric:tabular-nums}
+.qb-host-setup__panel select,.qb-host-setup__panel input[type="number"]{width:100%;min-height:48px;box-sizing:border-box;border:1px solid #71859b;border-radius:12px;background:var(--qb-surface);color:var(--qb-text-primary);font:inherit;padding:12px 14px}
+.qb-host-setup__panel input[type="number"]{max-width:180px;margin:8px 0 20px!important;display:block}
+.qb-host-setup__panel :is(select,input):focus-visible{outline:3px solid var(--qb-primary-600);outline-offset:2px}
+.qb-host-setup__primary{min-height:52px;border-radius:14px;background:var(--qb-primary-600)}
+.qb-host-setup__back,.qb-host-setup__return{border-radius:12px}
+@media(max-width:560px){.qb-host-setup__content{gap:14px;padding:16px 12px}.qb-host-setup__panel{padding:18px;border-radius:20px}.qb-host-setup__room{padding:12px}.qb-host-setup__panel input[type="number"]{max-width:none}}
