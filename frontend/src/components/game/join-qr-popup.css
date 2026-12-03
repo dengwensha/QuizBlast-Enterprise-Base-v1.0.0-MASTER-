@@ -119,3 +119,12 @@
 @media (prefers-reduced-motion: reduce) {
   .qb-join-qr__arrival { animation: none; }
 }
+
+/* UI-NEXT-07B: shared invitation dialog visual surface; QR sizing and animation unchanged. */
+.qb-join-qr__trigger{border:1px solid var(--qb-card-outline);box-shadow:var(--qb-shadow-1)}
+.qb-join-qr__dialog{border:1px solid var(--qb-card-outline);border-radius:24px;box-shadow:var(--qb-card-shadow)}
+.qb-join-qr__dialog::backdrop{background:rgb(16 43 84 / 48%)}
+.qb-join-qr__dialog h2{color:var(--qb-navy-900);letter-spacing:-.025em}
+.qb-join-qr__close{border-radius:12px;background:var(--qb-primary-50);color:var(--qb-primary-700);border:1px solid var(--qb-primary-200)}
+.qb-join-qr__pin{color:var(--qb-primary-700);font-variant-numeric:tabular-nums}
+.qb-join-qr__arrival{background:var(--qb-primary-50);border-color:var(--qb-card-outline)}

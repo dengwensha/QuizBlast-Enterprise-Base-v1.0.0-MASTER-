@@ -469,7 +469,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   if(mode==='display'&&!joined) return <DisplayConnect {...{roomPin,setRoomPin,connectDisplay,setMode:navigateMode}} styles={styles}/>;
 
 return (
-  <div className={`qb-game-shell${mode === "display" ? " qb-display-shell" : ""}`} style={styles.app}>
+  <div className={`qb-game-shell${mode === "display" ? " qb-display-shell" : mode === "host" ? " qb-host-shell" : ""}`} style={styles.app}>
   <StageViewport enabled={mode === "host" || mode === "display"} header={
     <div className="qb-stage__game-header" style={styles.topbar}>
       <h1>{mode === "display" ? "📺 QuizBlast Display" : "QuizBlast 🚀"}</h1>
@@ -529,10 +529,10 @@ return (
       )}
 
       {!question && !gameOver && mode !== "player" && (
-        <div className={mode === "display" ? "qb-display-lobby" : undefined} style={styles.waiting}>
+        <div className={mode === "display" ? "qb-display-lobby" : mode === "host" ? "qb-host-lobby" : undefined} style={styles.waiting}>
           <h1>Oyuncular Bekleniyor...</h1>
           {visiblePlayers.map((p, i) => (
-            <div key={i} className={mode === "display" ? "qb-display-lobby__player" : undefined} style={styles.player}>
+            <div key={i} className={mode === "display" ? "qb-display-lobby__player" : mode === "host" ? "qb-host-lobby__player" : undefined} style={styles.player}>
               👤 {p}
             </div>
           ))}
