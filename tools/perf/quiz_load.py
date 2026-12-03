@@ -31,6 +31,8 @@ async def run(args):
     http_ms = []
     delivery_ms = []
     messages = 0
+    reconnect_ms = []
+    player_tokens = {}
 
     def request(method, path, data=None, token=None):
         headers = {"Content-Type": "application/json"}
@@ -79,6 +81,8 @@ async def run(args):
             # Drain all connections continuously during lobby fan-out.
             async def join(name):
                 socket = await open_socket(name)
+                identity = await until(socket, lambda e: e.get("type") == "player_session", 60)
+                player_tokens[name] = identity["token"]
                 await until(socket, lambda e: e.get("type") == "players" and set(e["players"]) == expected, 60)
                 return socket
             join_start = time.monotonic()
@@ -90,7 +94,8 @@ async def run(args):
             require(time.monotonic() - join_start < 60, "Join exceeded 60 seconds")
             sockets = [host, display] + players
 
-            async def question(socket, idx, player):
+            async def question(socket, idx, player_index):
+                player = player_index >= 0
                 event = await until(socket, lambda e: e.get("type") == "question" and e.get("index") == idx)
                 # Estimate cross-machine latency from server wall clock; clock sync is a prerequisite.
                 lag = (time.time() - event["server_time_epoch"]) * 1000
@@ -98,12 +103,23 @@ async def run(args):
                 require(event["question_duration"] == args.seconds, "Duration mismatch")
                 if player:
                     await asyncio.sleep(0.3)
+                    if player_index < args.reconnect_players:
+                        name = names[player_index]
+                        await socket.close()
+                        await asyncio.sleep(0.2)
+                        begin = time.monotonic()
+                        socket = await open_socket(name, ["quizblast-player", player_tokens[name]])
+                        sockets[player_index + 2] = socket
+                        snapshot = await until(socket, lambda e: e.get("type") == "question" and e.get("is_snapshot") is True, args.seconds)
+                        require(snapshot["index"] == idx and snapshot["question_duration"] == args.seconds, "Reconnect snapshot mismatch")
+                        require(snapshot.get("answered") is False and snapshot["time"] > 0 and snapshot["time"] <= args.seconds, "Reconnect state mismatch")
+                        reconnect_ms.append((time.monotonic() - begin) * 1000)
                     await socket.send(json.dumps({"type": "answer", "answer": 0}))
                 result = await until(socket, lambda e: e.get("type") == "question_result", args.seconds + 30)
                 require(result["stats"] == [args.players, 0, 0, 0], "Answer count mismatch")
 
             for idx in range(args.questions):
-                tasks = [asyncio.create_task(question(sock, idx, i >= 2)) for i, sock in enumerate(sockets)]
+                tasks = [asyncio.create_task(question(sock, idx, i - 2)) for i, sock in enumerate(sockets)]
                 try:
                     if idx == 0:
                         result = await api("POST", f"/start-game/{pin}", token=token)
@@ -133,8 +149,9 @@ async def run(args):
             except Exception:
                 print("Cleanup incomplete: inspect isolated staging room.")
     require(counted == args.players * args.questions, "Total count mismatch")
+    require(len(reconnect_ms) == args.reconnect_players * args.questions, "Reconnect count mismatch")
     require(min(delivery_ms) >= -100, "Clock skew invalidates latency sample")
-    print(json.dumps({"players": args.players, "questions": args.questions, "answers_counted": counted, "question_delivery_p95_ms_estimate": round(p95(delivery_ms), 1), "http_p95_ms": round(p95(http_ms), 1), "received_messages": messages, "unexpected_disconnects": 0}))
+    print(json.dumps({"players": args.players, "questions": args.questions, "answers_counted": counted, "question_delivery_p95_ms_estimate": round(p95(delivery_ms), 1), "http_p95_ms": round(p95(http_ms), 1), "received_messages": messages, "unexpected_disconnects": 0, "planned_reconnects": len(reconnect_ms), "reconnect_p95_ms": round(p95(reconnect_ms), 1) if reconnect_ms else None}))
     require(p95(delivery_ms) < 1000 and p95(http_ms) < 500, "Latency threshold failed")
     print("PASS: bounded isolated Quiz scenario (server metrics separately required)")
 
@@ -144,11 +161,14 @@ def main():
     p.add_argument("--origin", required=True)
     p.add_argument("--api-prefix", choices=["/api", ""], default="/api")
     p.add_argument("--players", type=int, choices=range(1, 201), default=100)
+    p.add_argument("--reconnect-players", type=int, choices=range(0, 21), default=0)
     p.add_argument("--questions", type=int, choices=range(1, 11), default=10)
     p.add_argument("--seconds", type=int, choices=[10, 15, 30], default=10)
     p.add_argument("--isolated-test-confirmed", action="store_true", required=True)
     p.add_argument("--clocks-synchronized", action="store_true", required=True)
     args = p.parse_args()
+    if args.reconnect_players > args.players:
+        p.error('Reconnect count cannot exceed player count')
     try:
         asyncio.run(run(args))
     except Exception:
