@@ -93,3 +93,20 @@
 .qb-display-shell .qb-display-leaderboard .qb-leaderboard-board__row:first-of-type{background:#fff7df}
 .qb-display-shell .qb-display-leaderboard .qb-leaderboard-board__row>span:last-child{font-weight:800;flex-shrink:0;font-variant-numeric:tabular-nums}
 @media(prefers-reduced-motion:reduce){.qb-display-shell .qb-display-result__value{transition:none!important}}
+
+/* UI-NEXT-05: shared Host/Display final presentation; scores and rank order unchanged. */
+.qb-final{margin-top:clamp(20px,4vw,48px)!important;color:var(--qb-text-primary)}
+.qb-final>h1{font-size:clamp(30px,5vw,64px)!important;color:var(--qb-navy-900)!important;letter-spacing:-.035em}
+.qb-final__podium{align-items:flex-end!important;gap:clamp(10px,2vw,24px)!important;margin-top:24px!important}
+.qb-final__medal{box-sizing:border-box;min-width:0;max-width:100%;padding:16px;border:2px solid;border-radius:24px!important;box-shadow:var(--qb-card-shadow)!important;overflow-wrap:anywhere;font-size:30px}
+.qb-final__medal h1,.qb-final__medal h2,.qb-final__medal h3{font-size:clamp(18px,2.5vw,28px);margin:6px 0;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.qb-final__medal--gold{background:#fff7df!important;border-color:#dfb84d;color:#63460b!important}
+.qb-final__medal--silver{background:#f1f5f9!important;border-color:#b4c1cf;color:#334155!important}
+.qb-final__medal--bronze{background:#fff1e6!important;border-color:#d5a17c;color:#783f1b!important}
+.qb-final__board{border:1px solid var(--qb-card-outline);border-radius:24px!important;box-shadow:var(--qb-card-shadow)}
+.qb-final__row{align-items:center;gap:16px;margin-block:8px;background:var(--qb-primary-50);border:1px solid var(--qb-card-outline)!important;border-radius:14px}
+.qb-final__row:first-child{background:#fff7df}
+.qb-final__row>span:first-child{min-width:0;overflow-wrap:anywhere}
+.qb-final__row>span:last-child{flex-shrink:0;font-weight:800;font-variant-numeric:tabular-nums;color:var(--qb-primary-700)}
+@media(max-width:640px){.qb-final__podium{flex-direction:column!important;align-items:center!important}.qb-final__medal{width:100%!important;height:auto!important;min-height:120px}.qb-final__medal--gold{order:-1}.qb-final__board{padding:12px!important}}
+@media(prefers-reduced-motion:reduce){.qb-final__medal{animation:none!important}}

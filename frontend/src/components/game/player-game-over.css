@@ -5,3 +5,14 @@
 .qb-player-game-over__row{align-items:center;border:1px solid var(--qb-border);line-height:1.5}
 .qb-player-game-over__row>span:first-child{min-width:0;overflow-wrap:anywhere}
 .qb-player-game-over__row>span:last-child{flex-shrink:0;color:var(--qb-primary-700);font-variant-numeric:tabular-nums}
+
+/* UI-NEXT-05: participant final cards and podium palette. */
+.qb-player-game-over{min-width:0;gap:16px}
+.qb-player-game-over__title{letter-spacing:-.035em;overflow-wrap:anywhere}
+.qb-player-game-over__winner{background:#fff7df;border-color:#dfb84d;color:#63460b;box-shadow:var(--qb-card-shadow)}
+.qb-player-game-over__runner-ups .qb-card{min-width:0;background:#f1f5f9;border-color:#b4c1cf;color:#334155}
+.qb-player-game-over__runner-ups .qb-card:nth-child(2){background:#fff1e6;border-color:#d5a17c;color:#783f1b}
+.qb-player-game-over__podium strong{overflow-wrap:anywhere}
+.qb-player-game-over__podium span{font-variant-numeric:tabular-nums}
+.qb-player-game-over__board{border-color:var(--qb-card-outline);box-shadow:var(--qb-card-shadow)}
+.qb-player-game-over__row:first-child{background:#fff7df}
