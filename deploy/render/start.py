@@ -49,7 +49,7 @@ def main():
     try:
         children.append(subprocess.Popen([
             "uvicorn", "app.main:app", "--host", "127.0.0.1",
-            "--port", "8000", "--workers", "1",
+            "--port", "8000", "--workers", "1", "--no-access-log",
         ]))
         children.append(subprocess.Popen(["nginx", "-g", "daemon off;"]))
         while not shutting_down and all(p.poll() is None for p in children):
