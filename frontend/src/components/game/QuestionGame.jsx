@@ -17,20 +17,20 @@ export default function QuestionGame({ question, questionImage, questionImageAlt
 
   return <>
     {paused && <p role="status">Host bekleniyor; oyun duraklatıldı.</p>}
-    <div style={styles.questionCard}>
+    <div className="qb-display-question" style={styles.questionCard}>
       <h1>{question}</h1>
       <QuestionImage src={questionImage} alt={questionImageAlt} style={styles.questionImage} />
-      <div data-testid="game-timer" style={styles.timerCircle}>{timeLeft}</div>
-      <div style={styles.progressOuter}><div style={{ ...styles.progressInner, width: `${(timeLeft / 15) * 100}%` }} /></div>
+      <div className="qb-display-question__timer" data-testid="game-timer" style={styles.timerCircle}>{timeLeft}</div>
+      <div className="qb-display-question__progress" style={styles.progressOuter}><div className="qb-display-question__progress-value" style={{ ...styles.progressInner, width: `${(timeLeft / 15) * 100}%` }} /></div>
       <h3>Cevaplayan: {answerCount} / {totalPlayers}</h3>
     </div>
     {gameStage === "question" && !questionResult && (
-      <section aria-label="Cevap seçenekleri" style={styles.liveOptionsGrid}>
+      <section className="qb-display-options" aria-label="Cevap seçenekleri" style={styles.liveOptionsGrid}>
         {safeOptions.map((option, index) => (
-          <div key={index} style={{ ...styles.liveOptionCard,
+          <div key={index} className="qb-display-option" style={{ ...styles.liveOptionCard,
             background: optionColors[index] || "var(--qb-primary-600)" }}>
-            <div style={styles.liveOptionLetter}>{String.fromCharCode(65 + index)}</div>
-            <div style={styles.liveOptionText}>{option}</div>
+            <div className="qb-display-option__letter" style={styles.liveOptionLetter}>{String.fromCharCode(65 + index)}</div>
+            <div className="qb-display-option__text" style={styles.liveOptionText}>{option}</div>
           </div>
         ))}
       </section>
