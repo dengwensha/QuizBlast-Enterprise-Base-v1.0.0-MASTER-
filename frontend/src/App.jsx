@@ -423,13 +423,13 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
         </section>
         <h2 className="qb-home__section-title">Çalışma alanın</h2>
         <nav className="qb-home__grid" aria-label="QuizBlast ana menü">
-          <button className="qb-home__action qb-home__action--event" onClick={()=>navigateMode('events')}><span aria-hidden="true" className="qb-home__icon">📅</span><span>Etkinliklerim<small>Event Studio</small></span></button>
-          <button className="qb-home__action qb-home__action--poll" onClick={()=>window.location.assign('/?poll-host=1')}><span aria-hidden="true" className="qb-home__icon">📊</span><span>Poll Studio<small>Canlı anketler</small></span></button>
-          <button className="qb-home__action" onClick={()=>{navigateMode('host');loadQuizzes();}}><span aria-hidden="true" className="qb-home__icon">🎤</span><span>Host Game<small>Yarışma yönetimi</small></span></button>
-          <button className="qb-home__action" onClick={()=>navigateMode('player')}><span aria-hidden="true" className="qb-home__icon">🎮</span><span>Join Game<small>Yarışmaya katıl</small></span></button>
-          <button className="qb-home__action" onClick={()=>navigateMode('display')}><span aria-hidden="true" className="qb-home__icon">📺</span><span>Display Screen<small>Canlı gösterim</small></span></button>
-          <button className="qb-home__action" onClick={()=>{navigateMode('admin');loadQuizzes();}}><span aria-hidden="true" className="qb-home__icon">🧠</span><span>Admin Panel<small>İçerik yönetimi</small></span></button>
-          <button className="qb-home__action" onClick={()=>navigateMode('content')}><span aria-hidden="true" className="qb-home__icon">📚</span><span>Hazır Soru Setleri<small>Hazır içerikler</small></span></button>
+          <button className="qb-home__action qb-home__action--event" aria-label="Etkinliklerim" onClick={()=>navigateMode('events')}><span aria-hidden="true" className="qb-home__icon">📅</span><span>Etkinliklerim<small>Event Studio</small></span></button>
+          <button className="qb-home__action qb-home__action--poll" aria-label="📊 Poll Studio" onClick={()=>window.location.assign('/?poll-host=1')}><span aria-hidden="true" className="qb-home__icon">📊</span><span>Poll Studio<small>Canlı anketler</small></span></button>
+          <button className="qb-home__action" aria-label="🎤 Host Game" onClick={()=>{navigateMode('host');loadQuizzes();}}><span aria-hidden="true" className="qb-home__icon">🎤</span><span>Host Game<small>Yarışma yönetimi</small></span></button>
+          <button className="qb-home__action" aria-label="🎮 Join Game" onClick={()=>navigateMode('player')}><span aria-hidden="true" className="qb-home__icon">🎮</span><span>Join Game<small>Yarışmaya katıl</small></span></button>
+          <button className="qb-home__action" aria-label="📺 Display Screen" onClick={()=>navigateMode('display')}><span aria-hidden="true" className="qb-home__icon">📺</span><span>Display Screen<small>Canlı gösterim</small></span></button>
+          <button className="qb-home__action" aria-label="🧠 Admin Panel" onClick={()=>{navigateMode('admin');loadQuizzes();}}><span aria-hidden="true" className="qb-home__icon">🧠</span><span>Admin Panel<small>İçerik yönetimi</small></span></button>
+          <button className="qb-home__action" aria-label="📚 Hazır Soru Setleri" onClick={()=>navigateMode('content')}><span aria-hidden="true" className="qb-home__icon">📚</span><span>Hazır Soru Setleri<small>Hazır içerikler</small></span></button>
         </nav>
       </div>
     </main>
