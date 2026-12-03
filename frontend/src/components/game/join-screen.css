@@ -73,3 +73,19 @@
 .qb-player-join{min-height:100dvh}
 .qb-player-join__card{width:min(100%,480px);border:1px solid var(--qb-primary-200);border-radius:var(--qb-radius-xl);box-shadow:var(--qb-shadow-2)}
 .qb-player-join__form .qb-button--primary{background:var(--qb-primary-600);font-weight:750}
+
+/* UI-NEXT-03A: Hybrid Enterprise participant entry; existing form semantics retained. */
+.qb-player-join{background:var(--qb-page-background);padding-inline:max(16px,env(safe-area-inset-left),env(safe-area-inset-right))}
+.qb-player-join__card{width:min(100%,460px);padding:clamp(24px,6vw,40px);border-color:var(--qb-card-outline);border-radius:28px;box-shadow:var(--qb-card-shadow)}
+.qb-player-join__brand{display:flex;align-items:center;justify-content:center;font-size:clamp(22px,5vw,28px);font-weight:800;letter-spacing:-.035em;text-transform:none;color:var(--qb-navy-900);margin-bottom:24px}
+.qb-player-join__title{text-align:center;font-size:clamp(28px,7vw,36px);letter-spacing:-.035em}
+.qb-player-join__intro{text-align:center;font-size:15px;margin:12px 0 28px}
+.qb-player-join__form{gap:18px;min-width:0}
+.qb-player-join__form .qb-field{min-width:0;gap:8px}
+.qb-player-join__form .qb-input{box-sizing:border-box;width:100%;min-width:0;min-height:56px}
+.qb-player-join__form #game-pin{letter-spacing:.08em;font-size:20px;font-weight:700}
+.qb-player-join__form #game-pin::placeholder{letter-spacing:normal;font-size:16px;font-weight:400}
+.qb-player-join__form .qb-button--primary{background:var(--qb-primary-500);min-height:56px}
+.qb-player-join__form .qb-button--primary:not(:disabled):hover{background:var(--qb-primary-600)}
+.qb-player-join__hint{padding:10px 12px;border-radius:var(--qb-radius-md);background:#ecfdf5;color:#166534;font-size:13px;overflow-wrap:anywhere}
+@media(max-width:480px){.qb-player-join__card{padding:24px 20px;border-radius:24px}.qb-player-join__brand{margin-bottom:20px}}
