@@ -12,7 +12,7 @@ export default function QuestionList({
   styles,
 }) {
   return (
-    <div style={styles.card}>
+    <div className="qb-question-list" style={styles.card}>
       <h2>{title}</h2>
 
       {questions.length === 0 && <p>Bu quizde henüz soru yok.</p>}
@@ -21,7 +21,7 @@ export default function QuestionList({
         const questionImage = normalizeQuestionImage(q.image_url);
 
         return (
-          <div key={q.id} style={styles.questionDetailCard}>
+          <div key={q.id} className="qb-question-list__item" style={styles.questionDetailCard}>
             <div>
               <h3>
                 {i + 1}. {q.question}
@@ -33,6 +33,8 @@ export default function QuestionList({
                 {q.options?.map((opt, index) => (
                   <li
                     key={index}
+                    className="qb-question-list__option"
+                    data-correct={q.correct === index}
                     style={{
                       fontWeight: q.correct === index ? "bold" : "normal",
                       color: q.correct === index ? "green" : "black",
@@ -51,7 +53,7 @@ export default function QuestionList({
             </div>
 
             {showDelete && (
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <div className="qb-question-list__actions" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button
                   onClick={() => onEdit && onEdit(q)}
                   style={{
