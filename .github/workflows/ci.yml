@@ -306,9 +306,14 @@ jobs:
           docker compose stop backend
           probe() {
             local code
-            code="$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$@")"
-            if [[ "$code" != 502 ]]; then
-              echo "FAIL: expected upstream 502, received $code"
+            # Nginx's default upstream connect/read timeout is 60s.
+            # A stopped container may refuse the connection or silently drop packets.
+            if ! code="$(curl -s --max-time 75 -o /dev/null -w '%{http_code}' "$@")"; then
+              echo 'FAIL: outage probe did not receive an HTTP response'
+              exit 1
+            fi
+            if [[ "$code" != 502 && "$code" != 504 ]]; then
+              echo "FAIL: expected upstream 502 or 504, received $code"
               exit 1
             fi
           }
