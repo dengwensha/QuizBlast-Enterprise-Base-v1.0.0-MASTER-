@@ -1,5 +1,6 @@
 import QuestionImage from "../common/QuestionImage";
 import React from "react";
+import { questionProgressPercent } from "../../utils/gameClock";
 
 import ResultReveal from "./ResultReveal";
 
@@ -11,6 +12,7 @@ export default function HostLiveStage({
   questionImage,
   questionImageAlt,
   timeLeft,
+  questionDuration,
   answerCount,
   totalPlayers,
   options,
@@ -50,7 +52,7 @@ export default function HostLiveStage({
           <div
             style={{
               ...styles.liveProgressInner,
-              width: `${(timeLeft / 15) * 100}%`,
+              width: `${questionProgressPercent(timeLeft, questionDuration)}%`,
             }}
           />
         </div>

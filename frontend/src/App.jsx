@@ -137,6 +137,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
     questionResult,
     gameStage,
     timeLeft,
+    questionDuration,
     answered,
     gameOver,
     paused,
@@ -562,6 +563,7 @@ return (
           questionImage={questionImage}
           questionImageAlt={questionImageAlt}
           timeLeft={timeLeft}
+          questionDuration={questionDuration}
           answerCount={answerCount}
           totalPlayers={totalPlayers}
           mode={mode}

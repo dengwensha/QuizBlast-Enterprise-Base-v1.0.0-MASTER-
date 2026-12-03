@@ -1,14 +1,15 @@
 import QuestionImage from "../common/QuestionImage";
 import React from "react";
+import { questionProgressPercent } from "../../utils/gameClock";
 
 import { Alert, Button, Card } from "../ui";
 import PlayerResultReveal from "./PlayerResultReveal";
 import PlayerLeaderboard from "./PlayerLeaderboard";
 import "./player-question-stage.css";
 
-export default function PlayerQuestionStage({ question, questionImage, questionImageAlt, timeLeft, answerCount, totalPlayers, options, sendAnswer, answered, paused, questionResult, gameStage, optionColors, visibleLeaderboard, currentQuestionIndex, totalQuestions, styles }) {
+export default function PlayerQuestionStage({ question, questionImage, questionImageAlt, timeLeft, questionDuration, answerCount, totalPlayers, options, sendAnswer, answered, paused, questionResult, gameStage, optionColors, visibleLeaderboard, currentQuestionIndex, totalQuestions, styles }) {
   const disabled = answered || paused || timeLeft <= 0;
-  const progress = Math.max(0, Math.min(100, (timeLeft / 15) * 100));
+  const progress = questionProgressPercent(timeLeft, questionDuration);
 
   if (gameStage === "leaderboard") return <PlayerLeaderboard visibleLeaderboard={visibleLeaderboard} />;
 

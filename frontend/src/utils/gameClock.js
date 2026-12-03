@@ -12,3 +12,9 @@ export function remainingFromDeadline(deadlineMonotonic, nowMonotonic) {
   if (!Number.isFinite(deadlineMonotonic)) return 0;
   return Math.max(0, Math.ceil((deadlineMonotonic - nowMonotonic) / 1000));
 }
+
+// Visual progress only: do not change the authoritative deadline or scoring.
+export function questionProgressPercent(remaining, duration) {
+  if (!Number.isFinite(remaining) || !Number.isFinite(duration) || duration <= 0) return 0;
+  return Math.max(0, Math.min(100, remaining / duration * 100));
+}
