@@ -76,7 +76,17 @@ def main():
             raw = response.read()
         return status, json.loads(raw) if raw else {}
 
-    code, login = req("POST", "/auth/login", {"email": email, "password": password})
+    try:
+        code, login = req("POST", "/auth/login", {"email": email, "password": password})
+    except Exception:
+        print(json.dumps({"phase": "login", "status": "request_or_response_error", "load_started": False}))
+        raise
+    print(json.dumps({"phase": "login", "http_status": code,
+                      "status": "ok" if code == 200 else "rate_limited" if code == 429 else "failed",
+                      "load_started": False}))
+    if code == 429:
+        print("FAIL: login rate limit; no Poll load phases executed. Wait at least 60 seconds or the configured auth window, whichever is longer, before retrying.")
+        raise SystemExit(1)
     require(code == 200, "Test account login failed")
     token = login["access_token"]
     code, poll = req("POST", "/polls", {"question": "PERF " + uuid4().hex, "options": ["A", "B", "C", "D"]}, token)
