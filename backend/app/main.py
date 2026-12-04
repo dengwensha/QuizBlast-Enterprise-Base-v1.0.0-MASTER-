@@ -9,7 +9,10 @@ from jose import jwt
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager, suppress
 import os, random, asyncio, time, uuid, logging
-from sqlalchemy.exc import OperationalError, InterfaceError
+from sqlalchemy.exc import OperationalError, InterfaceError, TimeoutError as PoolTimeoutError
+
+# SQLAlchemy pool exhaustion is distinct from DBAPI connection errors.
+RETRYABLE_GAME_DB_ERRORS = (OperationalError, InterfaceError, PoolTimeoutError)
 from app.routes.events import create_events_router
 from app.routes.polls import create_polls_router
 from app.routes.poll_excel import create_poll_excel_router
@@ -1376,7 +1379,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                     continue
                 try:
                     questions=get_room_questions(room_pin)
-                except (OperationalError, InterfaceError):
+                except RETRYABLE_GAME_DB_ERRORS:
                     await websocket.send_json({'type':'answer_status','index':current_question_index[room_pin],'status':'retry'})
                     continue
                 idx=current_question_index[room_pin]
@@ -1393,7 +1396,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                 pending_answers[room_pin]={'name':clean_name,'index':idx,'answer':selected_answer,'points':points}
                 try:
                     commit_pending_answer(room_pin)
-                except (OperationalError, InterfaceError):
+                except RETRYABLE_GAME_DB_ERRORS:
                     # The commit may have succeeded despite the lost acknowledgement.
                     # Keep the exact candidate and let the game loop replay it.
                     await websocket.send_json({'type':'answer_status','index':idx,'status':'pending'})
@@ -1472,12 +1475,16 @@ async def game_loop(room_pin):
         try:
             if not await game_loop_step(room_pin):
                 break
-        except (OperationalError, InterfaceError):
+        except RETRYABLE_GAME_DB_ERRORS:
             # Fresh sessions on retry; never print exception details or URLs.
             if not database_unavailable:
                 logging.getLogger('quizblast.game').warning('Game loop database operation unavailable; retrying')
             database_unavailable = True
             await asyncio.sleep(1)
+        except Exception:
+            # Do not retry permanent defects or expose exception text/SQL/URLs.
+            logging.getLogger('quizblast.game').error('Game loop terminated unexpectedly; operator recovery required')
+            raise
         else:
             if database_unavailable:
                 logging.getLogger('quizblast.game').info('Game loop database operation recovered')
