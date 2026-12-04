@@ -298,6 +298,58 @@ jobs:
           docker compose logs frontend backend
           exit 1
 
+      - name: Verify security headers on HTML assets API and errors
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Exercise actual HTTP responses from each built proxy, not just nginx -T.
+          probe() {
+            local base="$1" path="$2" expected="$3" headers status
+            headers="$(mktemp)"
+            status="$(curl -sS --max-time 10 -D "$headers" -o /dev/null -w '%{http_code}' "$base$path")"
+            test "$status" = "$expected"
+            tr -d '\r' < "$headers" > "$headers.clean"
+            for header in 'X-Content-Type-Options: nosniff' 'X-Frame-Options: DENY' 'Referrer-Policy: strict-origin-when-cross-origin'; do
+              test "$(grep -Fxi -c "$header" "$headers.clean")" = 1
+            done
+            case "$path" in
+              /|/index.html|/qb-ci-deep-link) grep -Fxi 'Cache-Control: no-cache' "$headers.clean" ;;
+              /assets/qb-ci-missing.js) ;;
+              /assets/*) grep -Fxi 'Cache-Control: public, immutable' "$headers.clean" ;;
+            esac
+            rm -f "$headers" "$headers.clean"
+            echo "PASS: $path HTTP $status"
+          }
+          static_probe() {
+            local base="$1" asset
+            asset="$(curl -fsS "$base/" | grep -oE '/assets/[^" ]+\.js' | head -n 1)"
+            test -n "$asset"
+            probe "$base" / 200
+            probe "$base" /index.html 200
+            probe "$base" /qb-ci-deep-link 200
+            probe "$base" "$asset" 200
+            probe "$base" /assets/qb-ci-missing.js 404
+          }
+          static_probe http://localhost:5173
+          probe http://localhost:5173 /api/ 200
+          probe http://localhost:5173 /api/qb-ci-missing 404
+          # Remote and Render images run only their proxy for this isolated test.
+          cleanup() {
+            docker rm -f qb-header-remote qb-header-render >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run -d --name qb-header-remote -p 127.0.0.1:15173:80 -e QB_BACKEND_UPSTREAM=127.0.0.1:8000 quizblast-remote-ci
+          docker run -d --name qb-header-render -p 127.0.0.1:15174:10000 -e PORT=10000 --entrypoint sh quizblast-render-ci -c 'python /app/render_start.py --check && exec nginx -g "daemon off;"'
+          for base in http://localhost:15173 http://localhost:15174; do
+            for attempt in $(seq 1 30); do
+              if curl -fsS --max-time 2 "$base/" >/dev/null; then break; fi
+              sleep 1
+            done
+            static_probe "$base"
+            # No upstream runs inside these proxy-only containers: verify 502 headers.
+            probe "$base" /api/ 502
+          done
+
       - name: Verify Poll invitation capabilities do not enter container logs
         shell: bash
         run: |
