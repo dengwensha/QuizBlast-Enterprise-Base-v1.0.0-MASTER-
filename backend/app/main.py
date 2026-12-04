@@ -1335,7 +1335,13 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             if not isinstance(data, dict): continue
             if data.get('type')=='answer':
                 if clean_name in {'HOST','DISPLAY'}: continue
-                if game_phase.get(room_pin)!='question' or question_deadline.get(room_pin) is None: continue
+                idx=current_question_index.get(room_pin, 0)
+                requested_index=data.get('index', idx)
+                if type(requested_index) is not int or requested_index!=idx:
+                    continue
+                if game_phase.get(room_pin)!='question' or question_deadline.get(room_pin) is None:
+                    await websocket.send_json({'type':'answer_status','index':idx,'status':'rejected'})
+                    continue
                 if clean_name in answered_players[room_pin]:
                     await websocket.send_json({'type':'answer_status','index':current_question_index[room_pin],'status':'accepted'})
                     continue
@@ -1344,14 +1350,18 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                     await websocket.send_json({'type':'answer_status','index':current_question_index[room_pin],'status':status})
                     continue
                 selected_answer=valid_answer(data.get('answer'))
-                if selected_answer is None: continue
+                if selected_answer is None:
+                    await websocket.send_json({'type':'answer_status','index':idx,'status':'rejected'})
+                    continue
                 try:
                     questions=get_room_questions(room_pin)
                 except (OperationalError, InterfaceError):
                     await websocket.send_json({'type':'answer_status','index':current_question_index[room_pin],'status':'retry'})
                     continue
                 idx=current_question_index[room_pin]
-                if idx>=len(questions): continue
+                if idx>=len(questions):
+                    await websocket.send_json({'type':'answer_status','index':idx,'status':'rejected'})
+                    continue
                 q=questions[idx]; question_time=int(q['time'] or 15)
                 started_at=question_start_time.get(room_pin)
                 now=time.time()
