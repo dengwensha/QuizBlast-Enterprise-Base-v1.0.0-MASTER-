@@ -31,6 +31,8 @@ async def run(args):
     require(origin.hostname and not origin.username and not origin.password and not origin.query and not origin.fragment and origin.path in ("", "/"), "Origin must not include path or credentials")
     base = urlunsplit((origin.scheme, origin.netloc, "", "", ""))
     wsbase = urlunsplit(("wss" if origin.scheme == "https" else "ws", origin.netloc, "", "", ""))
+    # Only successful control/setup API JSON requests through request();
+    # participant WebSocket traffic and separate PDF requests are not included.
     http_ms = []
     delivery_ms = []
     messages = 0
@@ -259,7 +261,7 @@ async def run(args):
     require(len(delivery_ms) == (args.players + 2) * args.questions, "Missing delivery samples")
     require(min(delivery_ms) >= -args.clock_error_ms, "Clock skew invalidates latency sample")
     require(answered_reconnects == sum((i + q) % 2 == 0 for q in range(args.questions) for i in range(args.reconnect_players)), "Answered recovery count mismatch")
-    print(json.dumps({"players": args.players, "questions": args.questions, "answers_counted": counted, "question_delivery_p95_ms_estimate": round(p95(delivery_ms), 1), "http_p95_ms": round(p95(http_ms), 1), "received_messages": messages, "unexpected_disconnects": unexpected_disconnects, "clock_error_bound_ms": args.clock_error_ms, "answered_reconnects": answered_reconnects, "planned_reconnects": len(reconnect_ms), "reconnect_p95_ms": round(p95(reconnect_ms), 1) if reconnect_ms else None}))
+    print(json.dumps({"players": args.players, "questions": args.questions, "answers_counted": counted, "question_delivery_p95_ms_estimate": round(p95(delivery_ms), 1), "http_p95_ms": round(p95(http_ms), 1), "http_sample_count": len(http_ms), "http_scope": "control_setup_json_api_only", "received_messages": messages, "unexpected_disconnects": unexpected_disconnects, "clock_error_bound_ms": args.clock_error_ms, "answered_reconnects": answered_reconnects, "planned_reconnects": len(reconnect_ms), "reconnect_p95_ms": round(p95(reconnect_ms), 1) if reconnect_ms else None}))
     require(p95(delivery_ms) + args.clock_error_ms < 1000 and p95(http_ms) < 500, "Latency threshold failed")
     require(not reconnect_ms or p95(reconnect_ms) < 3000, "Reconnect p95 threshold failed")
     if pdf_data is not None:
@@ -296,6 +298,8 @@ def main():
     except Exception:
         print("FAIL: Quiz load scenario; inspect sanitized staging telemetry.")
         raise SystemExit(1)
+    # A successful diagnostic is deliberately not an acceptance exit.
+    raise SystemExit(2 if args.reconnect_mode == "graceful" else 0)
 
 
 if __name__ == "__main__":
