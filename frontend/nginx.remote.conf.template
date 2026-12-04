@@ -43,10 +43,18 @@ server {
     location /assets/ {
         try_files $uri =404;
         expires 1y;
+        # Location-level Cache-Control otherwise shadows server add_header directives.
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
         add_header Cache-Control "public, immutable";
     }
 
     location = /index.html {
+        # Location-level Cache-Control otherwise shadows server add_header directives.
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
         add_header Cache-Control "no-cache";
     }
 
