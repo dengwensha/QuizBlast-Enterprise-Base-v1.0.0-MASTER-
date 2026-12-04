@@ -976,9 +976,25 @@ async def preview_quiz_import(
         raise HTTPException(status_code=429, detail='quiz_import_busy',
                             headers={'Retry-After': '2'})
     try:
-        # AnyIO's default non-abandoning worker wait preserves the slot until
-        # work completes under normal request cancellation.
-        return await to_thread.run_sync(_preview_quiz_import, quiz_id, file, authorization)
+        # Shield the worker wait from direct asyncio cancellation too. Do not
+        # release the slot or allow request-file cleanup while work is active.
+        worker = asyncio.create_task(to_thread.run_sync(
+            _preview_quiz_import, quiz_id, file, authorization))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            # Cancellation does not abort a running synchronous DB transaction.
+            # Wait for completion before releasing the slot.
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not worker.cancelled():
+                worker.exception()
+            raise
     finally:
         QUIZ_IMPORT_SLOT.release()
 
@@ -1048,9 +1064,25 @@ async def commit_quiz_import(
         raise HTTPException(status_code=429, detail='quiz_import_busy',
                             headers={'Retry-After': '2'})
     try:
-        # AnyIO's default non-abandoning worker wait preserves the slot until
-        # work completes under normal request cancellation.
-        return await to_thread.run_sync(_commit_quiz_import, quiz_id, file, authorization)
+        # Shield the worker wait from direct asyncio cancellation too. Do not
+        # release the slot or allow request-file cleanup while work is active.
+        worker = asyncio.create_task(to_thread.run_sync(
+            _commit_quiz_import, quiz_id, file, authorization))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            # Cancellation does not abort a running synchronous DB transaction.
+            # Wait for completion before releasing the slot.
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not worker.cancelled():
+                worker.exception()
+            raise
     finally:
         QUIZ_IMPORT_SLOT.release()
 
