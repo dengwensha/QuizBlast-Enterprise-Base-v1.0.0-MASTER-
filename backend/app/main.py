@@ -25,7 +25,7 @@ from app.services.event_store import register_event_model, register_event_game_m
 from app.services.room_creation import RoomBuilder
 from secrets import compare_digest
 from threading import RLock
-from app.services.excel_reader import read_excel_rows_from_bytes
+from app.services.excel_reader import read_excel_rows_from_bytes, MAX_BYTES as QUIZ_IMPORT_MAX_BYTES, QuizWorkbookError
 from app.services.import_pipeline import run_qbds_import_pipeline, build_pipeline_user_message
 from app.services.content_catalog import serialize_set, serialize_preview_question
 from app.services.question_image_policy import validate_question_image
@@ -992,7 +992,9 @@ async def preview_quiz_import(
             'message': 'Lütfen .xlsx veya .xlsm dosyası yükleyin.'
         }
 
-    content = await file.read()
+    content = await file.read(QUIZ_IMPORT_MAX_BYTES + 1)
+    if len(content) > QUIZ_IMPORT_MAX_BYTES:
+        return {'error': 'import_file_size_limit', 'message': 'Excel dosyası en fazla 2 MiB olabilir.'}
 
     try:
         raw_rows = read_excel_rows_from_bytes(content)
@@ -1007,10 +1009,12 @@ async def preview_quiz_import(
 
         return result
 
-    except Exception as exc:
+    except QuizWorkbookError as exc:
+        return {'error': str(exc), 'message': 'Excel dosyası geçersiz veya güvenlik sınırlarını aşıyor.'}
+    except Exception:
         return {
             'error': 'preview_failed',
-            'message': str(exc),
+            'message': 'Excel önizlemesi oluşturulamadı.',
             'filename': filename,
             'quiz_id': quiz_id
         }
@@ -1043,7 +1047,13 @@ async def commit_quiz_import(
             detail='invalid_import_file_type',
         )
 
-    content = await file.read()
+    with db_session() as db:
+        if not db.query(Quiz).filter(Quiz.id == quiz_id, Quiz.owner_email == email).first():
+            raise HTTPException(status_code=404, detail='quiz_not_found')
+
+    content = await file.read(QUIZ_IMPORT_MAX_BYTES + 1)
+    if len(content) > QUIZ_IMPORT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail='import_file_size_limit')
 
     try:
         raw_rows = read_excel_rows_from_bytes(content)
@@ -1051,11 +1061,10 @@ async def commit_quiz_import(
             raw_rows,
             first_data_row_no=2,
         )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=422,
-            detail='invalid_import_file',
-        ) from exc
+    except QuizWorkbookError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except Exception:
+        raise HTTPException(status_code=422, detail='invalid_import_file') from None
 
     items = pipeline_result.importable_payloads
     preview_summary = (
