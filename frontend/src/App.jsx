@@ -139,6 +139,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
     timeLeft,
     questionDuration,
     answered,
+    answerStatus,
     gameOver,
     paused,
     answerCount,
@@ -571,6 +572,7 @@ return (
           options={options}
           sendAnswer={sendAnswer}
           answered={answered}
+          answerStatus={answerStatus}
           paused={paused}
           questionResult={questionResult}
           gameStage={gameStage}

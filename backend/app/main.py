@@ -240,6 +240,7 @@ app.include_router(create_poll_join_router(
 rooms={}; scores={}; current_question_index={}; answered_players={}; room_quiz_map={}; room_host_map={}; answer_stats_map={}; waiting_next_question={}; game_tasks={}; question_start_time={}
 game_phase={}; remaining_seconds={}; question_deadline={}
 room_instance_map={}
+pending_answers={}
 closed_room_cleanup_task=None
 
 
@@ -683,6 +684,8 @@ def initialize_lobby_room(pin, quiz_id, email, instance_id):
 async def close_room(room_pin: str, authorization: str | None = Header(default=None)):
     email = require_authenticated_email(authorization, SECRET_KEY, ALGORITHM)
     require_room_host(room_pin, email, rooms, room_host_map)
+    if room_pin in pending_answers:
+        raise HTTPException(503, detail='answer_persistence_pending')
     with db_session() as db:
         db.query(Quiz).filter(Quiz.id == room_quiz_map[room_pin]).with_for_update().one()
         record = db.get(GameRoom, room_pin)
@@ -738,6 +741,8 @@ async def start_game(
         rooms,
         room_host_map,
     )
+    if room_pin in pending_answers:
+        raise HTTPException(503, detail='answer_persistence_pending')
 
     if game_phase[room_pin] == 'completed':
         with db_session() as db:
@@ -785,6 +790,8 @@ async def pause_game(
 ):
     email = require_authenticated_email(authorization, SECRET_KEY, ALGORITHM)
     require_room_host(room_pin, email, rooms, room_host_map)
+    if room_pin in pending_answers:
+        raise HTTPException(503, detail='answer_persistence_pending')
     if game_phase.get(room_pin) != 'question' or question_deadline.get(room_pin) is None:
         raise HTTPException(status_code=409, detail='game_not_running')
 
@@ -809,6 +816,8 @@ async def resume_game(
 ):
     email = require_authenticated_email(authorization, SECRET_KEY, ALGORITHM)
     require_room_host(room_pin, email, rooms, room_host_map)
+    if room_pin in pending_answers:
+        raise HTTPException(503, detail='answer_persistence_pending')
     if game_phase.get(room_pin) != 'question' or question_deadline.get(room_pin) is not None:
         raise HTTPException(status_code=409, detail='game_not_paused')
     if remaining_seconds.get(room_pin) is None:
@@ -838,6 +847,8 @@ async def end_game(
 ):
     email = require_authenticated_email(authorization, SECRET_KEY, ALGORITHM)
     require_room_host(room_pin, email, rooms, room_host_map)
+    if room_pin in pending_answers:
+        raise HTTPException(503, detail='answer_persistence_pending')
     if game_phase.get(room_pin) not in {'question', 'result', 'leaderboard'}:
         raise HTTPException(status_code=409, detail='game_not_running')
 
@@ -866,6 +877,8 @@ async def reveal_leaderboard(
 ):
     email = require_authenticated_email(authorization, SECRET_KEY, ALGORITHM)
     require_room_host(room_pin, email, rooms, room_host_map)
+    if room_pin in pending_answers:
+        raise HTTPException(503, detail='answer_persistence_pending')
     index = current_question_index[room_pin]
     if expected_index is not None and expected_index != index:
         raise HTTPException(status_code=409, detail='stale_question_transition')
@@ -900,6 +913,8 @@ async def next_question(
         rooms,
         room_host_map,
     )
+    if room_pin in pending_answers:
+        raise HTTPException(503, detail='answer_persistence_pending')
 
     index = current_question_index.get(room_pin, 0)
     if expected_index is not None and index == expected_index + 1 and game_phase.get(room_pin) == 'question':
@@ -1320,27 +1335,49 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             if not isinstance(data, dict): continue
             if data.get('type')=='answer':
                 if clean_name in {'HOST','DISPLAY'}: continue
-                if game_phase.get(room_pin)!='question' or question_deadline.get(room_pin) is None: continue
-                if clean_name in answered_players[room_pin]: continue
+                idx=current_question_index.get(room_pin, 0)
+                requested_index=data.get('index', idx)
+                if type(requested_index) is not int or requested_index!=idx:
+                    continue
+                if game_phase.get(room_pin)!='question' or question_deadline.get(room_pin) is None:
+                    await websocket.send_json({'type':'answer_status','index':idx,'status':'rejected'})
+                    continue
+                if clean_name in answered_players[room_pin]:
+                    await websocket.send_json({'type':'answer_status','index':current_question_index[room_pin],'status':'accepted'})
+                    continue
+                if room_pin in pending_answers:
+                    status = 'pending' if pending_answers[room_pin]['name']==clean_name else 'retry'
+                    await websocket.send_json({'type':'answer_status','index':current_question_index[room_pin],'status':status})
+                    continue
                 selected_answer=valid_answer(data.get('answer'))
-                if selected_answer is None: continue
-                questions=get_room_questions(room_pin); idx=current_question_index[room_pin]
-                if idx>=len(questions): continue
+                if selected_answer is None:
+                    await websocket.send_json({'type':'answer_status','index':idx,'status':'rejected'})
+                    continue
+                try:
+                    questions=get_room_questions(room_pin)
+                except (OperationalError, InterfaceError):
+                    await websocket.send_json({'type':'answer_status','index':current_question_index[room_pin],'status':'retry'})
+                    continue
+                idx=current_question_index[room_pin]
+                if idx>=len(questions):
+                    await websocket.send_json({'type':'answer_status','index':idx,'status':'rejected'})
+                    continue
                 q=questions[idx]; question_time=int(q['time'] or 15)
                 started_at=question_start_time.get(room_pin)
                 now=time.time()
-                if not answer_is_open(started_at, question_time, now): continue
-                elapsed=now-started_at
-                answered_players[room_pin].add(clean_name)
-                if room_pin not in answer_stats_map: answer_stats_map[room_pin]=[0,0,0,0]
-                answer_stats_map[room_pin][selected_answer]+=1
-                server_time_left=max(0, question_time-elapsed)
-                if selected_answer==q['correct']:
-                    scores[room_pin][clean_name]+=100+int(server_time_left*10)
-                save_game(room_pin)
-                leaderboard=sorted(scores[room_pin].items(), key=lambda x:x[1], reverse=True)
-                await safe_broadcast_json(room_pin, {'type':'answer_count','count':len(answered_players[room_pin]),'total':visible_player_count(room_pin)})
-                await safe_broadcast_json(room_pin, {'type':'leaderboard','scores':leaderboard})
+                if not answer_is_open(started_at, question_time, now):
+                    await websocket.send_json({'type':'answer_status','index':idx,'status':'rejected'})
+                    continue
+                points=100+int(max(0,question_time-(now-started_at))*10) if selected_answer==q['correct'] else 0
+                pending_answers[room_pin]={'name':clean_name,'index':idx,'answer':selected_answer,'points':points}
+                try:
+                    commit_pending_answer(room_pin)
+                except (OperationalError, InterfaceError):
+                    # The commit may have succeeded despite the lost acknowledgement.
+                    # Keep the exact candidate and let the game loop replay it.
+                    await websocket.send_json({'type':'answer_status','index':idx,'status':'pending'})
+                    continue
+                await publish_answer(room_pin, clean_name, idx)
     except WebSocketDisconnect:
         pass
     finally:
@@ -1376,7 +1413,8 @@ async def send_current_state(websocket,room_pin,player_name):
                 'deadline_epoch':deadline if phase=='question' else None,
                 'server_time_epoch':time.time(),
                 'paused':phase=='question' and deadline is None,
-                'answered':player_name in answered_players[room_pin]})
+                'answered':player_name in answered_players[room_pin],
+                'answer_pending':room_pin in pending_answers and pending_answers[room_pin]['name']==player_name})
         await websocket.send_json({'type':'answer_count',
             'count':len(answered_players[room_pin]),'total':visible_player_count(room_pin)})
         if phase in {'result', 'leaderboard'}:
@@ -1425,7 +1463,39 @@ async def game_loop(room_pin):
                 database_unavailable = False
 
 
+def commit_pending_answer(room_pin):
+    """Retry the same absolute answer state, never increment a committed candidate twice."""
+    pending=pending_answers[room_pin]
+    if game_phase.get(room_pin)!='question' or current_question_index[room_pin]!=pending['index']:
+        raise RuntimeError('pending_answer_phase_mismatch')
+    name=pending['name']
+    updated_scores=dict(scores[room_pin])
+    updated_scores[name]+=pending['points']
+    updated_stats=list(answer_stats_map[room_pin])
+    updated_stats[pending['answer']]+=1
+    persist_loop_transition(room_pin, (
+        (scores, updated_scores),
+        (answer_stats_map, updated_stats),
+        (answered_players, answered_players[room_pin] | {name}),
+    ))
+    del pending_answers[room_pin]
+
+
+async def publish_answer(room_pin, name, index):
+    for participant in tuple(rooms.get(room_pin, [])):
+        if participant['name']==name:
+            with suppress(Exception):
+                await participant['socket'].send_json({'type':'answer_status','index':index,'status':'accepted'})
+    await safe_broadcast_json(room_pin, {'type':'answer_count','count':len(answered_players[room_pin]),'total':visible_player_count(room_pin)})
+    await safe_broadcast_json(room_pin, {'type':'leaderboard','scores':sorted(scores[room_pin].items(),key=lambda x:x[1],reverse=True)})
+
+
 async def game_loop_step(room_pin):
+    if room_pin in pending_answers:
+        pending=pending_answers[room_pin]
+        commit_pending_answer(room_pin)
+        await publish_answer(room_pin, pending['name'], pending['index'])
+        return True
     if game_phase[room_pin] in {'result','leaderboard'}:
         await asyncio.sleep(0.1)
         return True

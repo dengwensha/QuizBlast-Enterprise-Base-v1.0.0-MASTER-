@@ -51,8 +51,26 @@ for (const who of ["HOST", "DISPLAY", "Ada"]) {
         await expect(notice).toContainText("1 / 3");
         await expect(notice).toHaveCSS("pointer-events", "none");
         if (who === "Ada") {
-          await page.getByRole("button", { name: "A", exact: true }).click();
+          const answer = page.getByRole("button", { name: "A", exact: true });
+          await answer.click();
+          await expect.poll(() => commands.length).toBe(1);
+          expect(commands[0]).toMatchObject({ type: "answer", answer: 0, index: 0 });
+          await expect(page.getByText("Cevabın kaydı doğrulanıyor…")).toBeVisible();
+          await expect(page.getByText("✅ Cevabın alındı")).toHaveCount(0);
+          await expect(answer).toBeDisabled();
+          send({ type: "answer_status", index: 1, status: "accepted" });
+          await expect(page.getByText("✅ Cevabın alındı")).toHaveCount(0);
+          send({ type: "answer_status", index: 0, status: "retry" });
+          await expect(page.getByText("Cevabın kaydedilemedi.", { exact: false })).toBeVisible();
+          await expect(answer).toBeEnabled();
+          await answer.click();
+          await expect.poll(() => commands.length).toBe(2);
+          send({ type: "answer_status", index: 0, status: "pending" });
+          await expect(page.getByText("Cevabın kaydı doğrulanıyor…")).toBeVisible();
+          await expect(page.getByText("✅ Cevabın alındı")).toHaveCount(0);
+          send({ type: "answer_status", index: 0, status: "accepted" });
           await expect(page.getByText("✅ Cevabın alındı")).toBeVisible();
+          await expect(answer).toBeDisabled();
         } else {
           await page.getByRole("button", { name: "Ekrana sığdır", exact: true }).click();
           await expect(notice).toBeVisible();
@@ -111,7 +129,7 @@ for (const who of ["HOST", "DISPLAY", "Ada"]) {
         await expect(notice).toHaveCSS("animation-name", "none");
         await page.clock.runFor(3000);
         await expect(notice).toHaveCount(0);
-        expect(commands.map(command => command.type)).toEqual(who === "Ada" ? ["answer"] : []);
+        expect(commands.map(command => command.type)).toEqual(who === "Ada" ? ["answer", "answer"] : []);
         expect(errors).toEqual([]);
       } finally { await context.close(); }
     });

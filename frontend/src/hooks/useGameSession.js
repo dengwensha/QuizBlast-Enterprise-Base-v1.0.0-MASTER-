@@ -62,6 +62,8 @@ export function useGameSession({
   const questionDeadlineRef = useRef(null);
   const countdownPreviousRef = useRef(null);
   const [answered, setAnswered] = useState(false);
+  const [answerStatus, setAnswerStatus] = useState(null);
+  const answerIndexRef = useRef(0);
   const [gameOver, setGameOver] = useState(false);
   const [paused, setPaused] = useState(false);
   const [answerCount, setAnswerCount] = useState(0);
@@ -85,6 +87,8 @@ export function useGameSession({
     questionDeadlineRef.current = null;
     countdownPreviousRef.current = null;
     setAnswered(false);
+    setAnswerStatus(null);
+    answerIndexRef.current = 0;
     setGameOver(false);
     setPaused(false);
     setAnswerCount(0);
@@ -270,6 +274,8 @@ export function useGameSession({
         setQuestionImageAlt(data.image_alt_text || "");
         setOptions(data.options);
         setCurrentQuestionIndex(data.index || 0);
+        answerIndexRef.current = data.index || 0;
+        setAnswerStatus(data.answer_pending ? "pending" : null);
         setTotalQuestions(data.question_count || 0);
         setQuestionIsSnapshot(data.is_snapshot === true);
         setQuestionDuration(Number.isFinite(data.question_duration) && data.question_duration > 0
@@ -289,6 +295,11 @@ export function useGameSession({
         setAnswered(Boolean(data.answered));
         setGameOver(false);
         setAnswerCount(0);
+      }
+
+      if (data.type === "answer_status" && data.index === answerIndexRef.current) {
+        setAnswerStatus(data.status === "accepted" ? null : data.status);
+        setAnswered(data.status === "accepted");
       }
 
       if (data.type === "answer_count") {
@@ -370,6 +381,7 @@ export function useGameSession({
       !activeSocket ||
       activeSocket.readyState !== WebSocket.OPEN ||
       answered ||
+      answerStatus === "pending" ||
       paused ||
       timeLeft <= 0
     ) {
@@ -380,11 +392,12 @@ export function useGameSession({
       JSON.stringify({
         type: "answer",
         answer: answerIndex,
+        index: currentQuestionIndex,
         timeLeft,
       })
     );
 
-    setAnswered(true);
+    setAnswerStatus("pending");
   };
 
   useEffect(() => {
@@ -465,6 +478,7 @@ export function useGameSession({
     timeLeft,
     questionDuration,
     answered,
+    answerStatus,
     gameOver,
     paused,
     answerCount,
