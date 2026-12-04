@@ -215,7 +215,8 @@ export function useGameSession({
           callbacksRef.current.onRoomClosed?.();
         } else {
         alert(
-          data.reason === "display_in_use" ? "Bu odada zaten bir Display bağlı."
+          data.reason === "room_full" ? "Oda kapasitesi doldu. Etkinlik yöneticisine danış."
+            : data.reason === "display_in_use" ? "Bu odada zaten bir Display bağlı."
             : data.reason === "duplicate_name"
             ? "Bu isim zaten odada. Farklı bir isim gir."
             : data.reason === "room_not_found"
