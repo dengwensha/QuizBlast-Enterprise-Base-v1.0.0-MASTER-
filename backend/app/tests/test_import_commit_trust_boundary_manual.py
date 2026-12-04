@@ -170,6 +170,57 @@ def main() -> None:
             assert question_count(quiz_id) == 1
         print('PASS — Quiz import file/archive/row/column boundaries on preview and commit.')
 
+        # Exercise the real worker with a bounded workbook and a concurrent
+        # event-loop heartbeat. Hold the worker at a known point to prove
+        # cross-endpoint admission and cancellation lifetime deterministically.
+        import threading
+        import time
+        async def isolation_probe():
+            started = threading.Event()
+            release = threading.Event()
+            original = main_app.run_qbds_import_pipeline
+            worker_ids = []
+            def controlled(*args, **kwargs):
+                worker_ids.append(threading.get_ident())
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError('test worker release timeout')
+                return original(*args, **kwargs)
+            with patch.object(main_app, 'run_qbds_import_pipeline', side_effect=controlled):
+                task = asyncio.create_task(main_app.preview_quiz_import(
+                    quiz_id, create_upload(boundary), authorization=f'Bearer {token}'))
+                try:
+                    async with asyncio.timeout(4):
+                        while not started.is_set():
+                            await asyncio.sleep(0.01)
+                    assert worker_ids != [threading.get_ident()]
+                    before = time.monotonic()
+                    await asyncio.sleep(0.05)
+                    assert time.monotonic() - before < 1
+                    for endpoint in (main_app.preview_quiz_import, main_app.commit_quiz_import):
+                        try:
+                            await endpoint(quiz_id, create_upload(mixed_workbook),
+                                           authorization=f'Bearer {token}')
+                        except HTTPException as exc:
+                            assert (exc.status_code, exc.detail) == (429, 'quiz_import_busy')
+                        else:
+                            raise AssertionError('concurrent import admitted')
+                    task.cancel()
+                    await asyncio.sleep(0.05)
+                    assert not task.done(), 'cancelled request released running worker'
+                    assert not main_app.QUIZ_IMPORT_SLOT.acquire(blocking=False)
+                finally:
+                    release.set()
+                    await asyncio.gather(task, return_exceptions=True)
+            assert task.cancelled()
+            result = await main_app.preview_quiz_import(
+                quiz_id, create_upload(mixed_workbook), authorization=f'Bearer {token}')
+            assert result['mode'] == 'preview_only'
+        asyncio.run(isolation_probe())
+        assert question_count(quiz_id) == 1
+        print('PASS — Quiz import worker isolation, shared admission and cancellation lifetime.')
+
+
         with main_app.db_session() as db:
             db.add(main_app.ImportHistory(
                 session_id=collision_session_id,
