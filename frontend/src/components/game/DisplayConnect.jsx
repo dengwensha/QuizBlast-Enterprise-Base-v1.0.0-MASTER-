@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useState } from "react";
 
-export default function DisplayConnect({ roomPin, setRoomPin, connectDisplay, setMode, styles }) {
+export default function DisplayConnect({ roomPin, setRoomPin, connectDisplay, setMode, styles, ownerSignedIn }) {
+  const [displayKey, setDisplayKey] = useState('');
   return (
     <div className="qb-display-connect" style={styles.splash}>
       <div className="qb-display-connect__card" style={styles.joinCard}>
@@ -13,7 +14,17 @@ export default function DisplayConnect({ roomPin, setRoomPin, connectDisplay, se
           style={styles.input}
         />
 
-        <button onClick={connectDisplay} style={styles.joinButton}>
+        <input
+          type="password"
+          placeholder="Display anahtarı"
+          aria-label="Display anahtarı"
+          autoComplete="off"
+          value={displayKey}
+          onChange={(e) => setDisplayKey(e.target.value)}
+          style={styles.input}
+        />
+        <p>{ownerSignedIn ? "Oda sahibi olarak bağlanabilir veya Display anahtarı kullanabilirsiniz." : "Host tarafından verilen Display anahtarını girin."}</p>
+        <button onClick={() => connectDisplay(displayKey.trim())} style={styles.joinButton}>
           Connect Display
         </button>
 
