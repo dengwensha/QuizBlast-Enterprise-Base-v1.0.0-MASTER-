@@ -229,6 +229,12 @@ jobs:
               python -m "$module"
           done
 
+      - name: Verify Quiz load harness exit contract
+        run: |
+          docker compose run --rm --no-deps -T \
+            -v "${{ github.workspace }}/tools/perf:/ci-perf:ro" \
+            backend python /ci-perf/test_quiz_load_exit.py
+
       - name: Verify event Poll quota and bounded rejoin behavior
         shell: bash
         run: |
