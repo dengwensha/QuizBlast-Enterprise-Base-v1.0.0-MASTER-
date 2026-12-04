@@ -671,6 +671,11 @@ test("QB-AUTH-DISPLAY-01 anonymous Display connects without host controls", asyn
     options: ["Yes", "No", "Maybe", "Later"], correct: 0, time: 45,
   }, login.access_token);
   const { room_pin: pin } = await post(request, `/create-room/${quiz.id}`, {}, login.access_token);
+  const keyResponse = await request.get(`${apiUrl}/host/rooms/${pin}/display-key`, {
+    headers: { Authorization: `Bearer ${login.access_token}` },
+  });
+  expect(keyResponse.ok()).toBeTruthy();
+  const { display_key: displayKey } = await keyResponse.json();
   const hostContext = await authenticatedContext(browser, { email, token: login.access_token });
   const playerContext = await browser.newContext({ baseURL: frontendUrl });
   const displayContext = await browser.newContext({ baseURL: frontendUrl });
@@ -686,6 +691,7 @@ test("QB-AUTH-DISPLAY-01 anonymous Display connects without host controls", asyn
     await expect(display.getByPlaceholder("E-posta")).toBeVisible();
     await display.getByRole("button", { name: "📺 Üyeliksiz Display Bağlan" }).click();
     await display.getByPlaceholder("Room PIN").fill(pin);
+    await display.getByPlaceholder("Display anahtarı").fill(displayKey);
     await display.getByRole("button", { name: "Connect Display" }).click();
     await expect(display.getByRole("button", { name: "Oyundan Çık" })).toBeVisible();
     await expect(display.getByText(`PIN: ${pin}`, { exact: false })).toBeVisible();
@@ -730,6 +736,11 @@ test("QB-AUTH-DISPLAY-02 F5 handles overlapping Display sockets without takeover
     options: ["Yes", "No", "Maybe", "Later"], correct: 0, time: 60,
   }, login.access_token);
   const { room_pin: pin } = await post(request, `/create-room/${quiz.id}`, {}, login.access_token);
+  const keyResponse = await request.get(`${apiUrl}/host/rooms/${pin}/display-key`, {
+    headers: { Authorization: `Bearer ${login.access_token}` },
+  });
+  expect(keyResponse.ok()).toBeTruthy();
+  const { display_key: displayKey } = await keyResponse.json();
   const hostContext = await authenticatedContext(browser, { email, token: login.access_token });
   const guestContext = await browser.newContext({ baseURL: frontendUrl });
   const displayContext = await browser.newContext({ baseURL: frontendUrl });
@@ -749,6 +760,7 @@ test("QB-AUTH-DISPLAY-02 F5 handles overlapping Display sockets without takeover
     await original.goto("/");
     await original.getByRole("button", { name: "📺 Üyeliksiz Display Bağlan" }).click();
     await original.getByPlaceholder("Room PIN").fill(pin);
+    await original.getByPlaceholder("Display anahtarı").fill(displayKey);
     await original.getByRole("button", { name: "Connect Display" }).click();
     await expect(original.getByRole("button", { name: "Oyundan Çık" })).toBeVisible();
 
@@ -772,7 +784,7 @@ test("QB-AUTH-DISPLAY-02 F5 handles overlapping Display sockets without takeover
         return message;
       });
       await second.getByRole("button", { name: "Connect Display" }).click();
-      expect(await rejection).toContain("zaten bir Display");
+      expect(await rejection).toContain("Display yetkisi geçersiz");
       await expect(original.getByText("Display handover still shows this question?")).toBeVisible();
       await original.reload();
       await expect(original.getByText("Display handover still shows this question?")).toBeVisible({ timeout: 10_000 });
