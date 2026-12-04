@@ -24,7 +24,8 @@ from app.services.poll_import_store import register_poll_import_model
 from app.services.event_store import register_event_model, register_event_game_models, register_event_report_model, register_event_retention_model, register_event_agenda_model, register_event_run_model, register_event_deck_model, register_event_step_game_models
 from app.services.room_creation import RoomBuilder
 from secrets import compare_digest
-from threading import RLock
+from threading import RLock, BoundedSemaphore
+from anyio import to_thread
 from app.services.excel_reader import read_excel_rows_from_bytes, MAX_BYTES as QUIZ_IMPORT_MAX_BYTES, QuizWorkbookError
 from app.services.import_pipeline import run_qbds_import_pipeline, build_pipeline_user_message
 from app.services.content_catalog import serialize_set, serialize_preview_question
@@ -961,12 +962,44 @@ async def next_question(
     }
 
 
+# Shared admission across both Quiz import endpoints, per backend process.
+QUIZ_IMPORT_SLOT = BoundedSemaphore(1)
+
+
 @app.post('/quizzes/{quiz_id}/import/preview')
 async def preview_quiz_import(
     quiz_id: int,
     file: UploadFile = File(...),
     authorization: str | None = Header(default=None)
 ):
+    if not QUIZ_IMPORT_SLOT.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail='quiz_import_busy',
+                            headers={'Retry-After': '2'})
+    try:
+        # Shield the worker wait from direct asyncio cancellation too. Do not
+        # release the slot or allow request-file cleanup while work is active.
+        worker = asyncio.create_task(to_thread.run_sync(
+            _preview_quiz_import, quiz_id, file, authorization))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            # Cancellation does not abort a running synchronous DB transaction.
+            # Wait for completion before releasing the slot.
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not worker.cancelled():
+                worker.exception()
+            raise
+    finally:
+        QUIZ_IMPORT_SLOT.release()
+
+
+def _preview_quiz_import(quiz_id, file, authorization):
     '''
     Sprint 2.3.1 Backend Preview Endpoint.
 
@@ -992,7 +1025,7 @@ async def preview_quiz_import(
             'message': 'Lütfen .xlsx veya .xlsm dosyası yükleyin.'
         }
 
-    content = await file.read(QUIZ_IMPORT_MAX_BYTES + 1)
+    content = file.file.read(QUIZ_IMPORT_MAX_BYTES + 1)
     if len(content) > QUIZ_IMPORT_MAX_BYTES:
         return {'error': 'import_file_size_limit', 'message': 'Excel dosyası en fazla 2 MiB olabilir.'}
 
@@ -1027,6 +1060,34 @@ async def commit_quiz_import(
     file: UploadFile = File(...),
     authorization: str | None = Header(default=None)
 ):
+    if not QUIZ_IMPORT_SLOT.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail='quiz_import_busy',
+                            headers={'Retry-After': '2'})
+    try:
+        # Shield the worker wait from direct asyncio cancellation too. Do not
+        # release the slot or allow request-file cleanup while work is active.
+        worker = asyncio.create_task(to_thread.run_sync(
+            _commit_quiz_import, quiz_id, file, authorization))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            # Cancellation does not abort a running synchronous DB transaction.
+            # Wait for completion before releasing the slot.
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not worker.cancelled():
+                worker.exception()
+            raise
+    finally:
+        QUIZ_IMPORT_SLOT.release()
+
+
+def _commit_quiz_import(quiz_id, file, authorization):
     """
     SR-03 hardened Enterprise Import Commit Endpoint.
 
@@ -1051,7 +1112,7 @@ async def commit_quiz_import(
         if not db.query(Quiz).filter(Quiz.id == quiz_id, Quiz.owner_email == email).first():
             raise HTTPException(status_code=404, detail='quiz_not_found')
 
-    content = await file.read(QUIZ_IMPORT_MAX_BYTES + 1)
+    content = file.file.read(QUIZ_IMPORT_MAX_BYTES + 1)
     if len(content) > QUIZ_IMPORT_MAX_BYTES:
         raise HTTPException(status_code=413, detail='import_file_size_limit')
 
