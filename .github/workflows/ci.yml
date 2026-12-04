@@ -46,6 +46,13 @@ jobs:
             exit 1
           fi
 
+      - name: Generate disposable CI database credential
+        shell: bash
+        run: |
+          password="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::$password"
+          echo "QB_DB_PASSWORD=$password" >> "$GITHUB_ENV"
+
       - name: Validate Compose configuration
         run: docker compose config --quiet
 
@@ -115,6 +122,42 @@ jobs:
 
           docker compose logs postgres
           exit 1
+
+      - name: Verify database credential rotation and rollback on disposable CI volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          # CI-only fixture: no existing operator volume is touched.
+          original="$QB_DB_PASSWORD"
+          rotated="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::$rotated"
+          sql() {
+            docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U quizblast -d quizblast "$@"
+          }
+          auth() {
+            docker compose exec -T -e PGPASSWORD="$1" postgres psql -X -h 127.0.0.1 -U quizblast -d quizblast -Atqc 'SELECT marker FROM qb_ci_rotation_probe'
+          }
+          change() {
+            printf "ALTER ROLE quizblast PASSWORD '%s';\n" "$1" | sql >/dev/null
+          }
+          trap 'change "$original"' EXIT
+          sql -c "CREATE TABLE qb_ci_rotation_probe(marker text); INSERT INTO qb_ci_rotation_probe VALUES ('preserved');" >/dev/null
+          test "$(auth "$original")" = preserved
+          change "$rotated"
+          test "$(auth "$rotated")" = preserved
+          if auth "$original" >/dev/null 2>&1; then
+            echo 'FAIL: previous password still authenticates'
+            exit 1
+          fi
+          change "$original"
+          test "$(auth "$original")" = preserved
+          if auth "$rotated" >/dev/null 2>&1; then
+            echo 'FAIL: rotated password still authenticates after rollback'
+            exit 1
+          fi
+          sql -c 'DROP TABLE qb_ci_rotation_probe' >/dev/null
+          trap - EXIT
+          echo 'PASS: password rotation and rollback preserved CI fixture'
 
       - name: Wait for Redis
         shell: bash
