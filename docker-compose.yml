@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: quizblast
       POSTGRES_USER: quizblast
-      POSTGRES_PASSWORD: quizblast
+      POSTGRES_PASSWORD: ${QB_DB_PASSWORD:?Set QB_DB_PASSWORD before Compose startup}
     volumes:
       - quizblast_postgres_data:/var/lib/postgresql/data
 
@@ -33,7 +33,7 @@ services:
     volumes:
       - pptx_ipc:/ipc:ro
     environment:
-      DATABASE_URL: postgresql://quizblast:quizblast@postgres:5432/quizblast
+      DATABASE_URL: postgresql://quizblast:${QB_DB_PASSWORD:?Set QB_DB_PASSWORD before Compose startup}@postgres:5432/quizblast
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       AUTH_RATE_LIMIT_WINDOW_SECONDS: ${AUTH_RATE_LIMIT_WINDOW_SECONDS:-60}
