@@ -26,6 +26,9 @@ services:
 
   backend:
     build: ./backend
+    # Provisional staging budget; verify actual target capacity separately.
+    mem_limit: ${QB_BACKEND_MEMORY_LIMIT:-1g}
+    restart: unless-stopped
     depends_on:
       - postgres
       - redis
