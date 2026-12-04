@@ -135,7 +135,20 @@ jobs:
             docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U quizblast -d quizblast "$@"
           }
           auth() {
-            docker compose exec -T -e PGPASSWORD="$1" postgres psql -X -h 127.0.0.1 -U quizblast -d quizblast -Atqc 'SELECT marker FROM qb_ci_rotation_probe'
+            # A separate container must traverse the PostgreSQL host authentication rule.
+            # Local/loopback trust rules do not exercise the application's TCP path.
+            docker compose run --rm --no-deps -T -e PGPASSWORD="$1" postgres psql -X -h postgres -U quizblast -d quizblast -Atqc 'SELECT marker FROM qb_ci_rotation_probe'
+          }
+          reject_password() {
+            local output
+            if output="$(auth "$1" 2>&1)"; then
+              echo 'FAIL: stale password still authenticates'
+              exit 1
+            fi
+            if ! grep -Fq 'password authentication failed' <<< "$output"; then
+              echo 'FAIL: negative probe did not establish password rejection'
+              exit 1
+            fi
           }
           change() {
             printf "ALTER ROLE quizblast PASSWORD '%s';\n" "$1" | sql >/dev/null
@@ -145,16 +158,10 @@ jobs:
           test "$(auth "$original")" = preserved
           change "$rotated"
           test "$(auth "$rotated")" = preserved
-          if auth "$original" >/dev/null 2>&1; then
-            echo 'FAIL: previous password still authenticates'
-            exit 1
-          fi
+          reject_password "$original"
           change "$original"
           test "$(auth "$original")" = preserved
-          if auth "$rotated" >/dev/null 2>&1; then
-            echo 'FAIL: rotated password still authenticates after rollback'
-            exit 1
-          fi
+          reject_password "$rotated"
           sql -c 'DROP TABLE qb_ci_rotation_probe' >/dev/null
           trap - EXIT
           echo 'PASS: password rotation and rollback preserved CI fixture'
