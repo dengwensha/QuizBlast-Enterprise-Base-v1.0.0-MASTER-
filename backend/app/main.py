@@ -77,7 +77,20 @@ poll_join_rate_limiter=SlidingWindowRateLimiter(POLL_JOIN_WINDOW_SECONDS)
 
 QUIZ_ROOM_MAX_PLAYERS=read_positive_int(os.getenv('QUIZ_ROOM_MAX_PLAYERS','120'),'QUIZ_ROOM_MAX_PLAYERS')
 
-engine=create_engine(DATABASE_URL, pool_pre_ping=True)
+# PostgreSQL/libpq limits: these bound individual operations, not a whole
+# request or a silent proxy that still acknowledges TCP traffic.
+engine=create_engine(
+    DATABASE_URL, pool_pre_ping=True, pool_timeout=2,
+    connect_args={
+        'connect_timeout': 5,
+        'options': '-c statement_timeout=5000',
+        'keepalives': 1,
+        'keepalives_idle': 2,
+        'keepalives_interval': 1,
+        'keepalives_count': 2,
+        'tcp_user_timeout': 4000,
+    },
+)
 SessionLocal=sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base=declarative_base()
 
