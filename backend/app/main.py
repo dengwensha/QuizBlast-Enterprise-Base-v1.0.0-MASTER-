@@ -24,6 +24,8 @@ from app.services.poll_import_store import register_poll_import_model
 from app.services.event_store import register_event_model, register_event_game_models, register_event_report_model, register_event_retention_model, register_event_agenda_model, register_event_run_model, register_event_deck_model, register_event_step_game_models
 from app.services.room_creation import RoomBuilder
 from secrets import compare_digest
+from hmac import new as hmac_new
+from hashlib import sha256
 from threading import RLock, BoundedSemaphore
 from anyio import to_thread
 from app.services.excel_reader import read_excel_rows_from_bytes, MAX_BYTES as QUIZ_IMPORT_MAX_BYTES, QuizWorkbookError
@@ -441,6 +443,25 @@ def get_room_instance(room_pin: str):
         if not record or record.phase=='closed':
             raise HTTPException(status_code=404, detail='room_not_found')
         return {'instance_id':record.identity.instance_id}
+
+def room_display_key(instance_id):
+    return hmac_new(SECRET_KEY.encode(), ('quizblast-display-v1:' + instance_id).encode(),
+                    sha256).hexdigest()
+
+
+@app.get('/host/rooms/{room_pin}/display-key')
+def get_room_display_key(room_pin: str, authorization: str | None = Header(default=None)):
+    from fastapi.responses import JSONResponse
+    email = require_authenticated_email(authorization, SECRET_KEY, ALGORITHM)
+    with db_session() as db:
+        record = db.get(GameRoom, room_pin)
+        if not record or record.phase == 'closed':
+            raise HTTPException(404, detail='room_not_found')
+        if record.host_email != email:
+            raise HTTPException(403, detail='host_forbidden')
+        key = room_display_key(record.identity.instance_id)
+    return JSONResponse({'display_key': key}, headers={'Cache-Control': 'no-store'})
+
 
 @app.get('/host/rooms')
 def list_host_rooms(authorization: str | None = Header(default=None)):
@@ -1326,7 +1347,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
     negotiated_protocol = (
         'quizblast-host' if is_host and len(protocols)==2 and protocols[0]=='quizblast-host'
         else protocols[0] if clean_name.casefold()=='display' and len(protocols)==2
-            and protocols[0] in {'quizblast-display','quizblast-program'}
+            and protocols[0] in {'quizblast-display','quizblast-program','quizblast-display-owner'}
         else 'quizblast-player' if not is_host and clean_name.casefold()!='display'
             and len(protocols)==2 and protocols[0]=='quizblast-player'
         else None
@@ -1373,14 +1394,25 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                 await websocket.send_json({'type':'join_error','reason':'display_unauthorized'})
                 await websocket.close()
                 return
-        elif protocol == 'quizblast-display' and len(credential) == 64:
-            display_digest = token_digest(credential)
-        previous = next((p for p in rooms[room_pin] if p['name'] == 'DISPLAY'), None)
-        if previous:
-            if not program and not (display_digest and compare_digest(previous.get('display_digest') or '', display_digest)):
-                await websocket.send_json({'type':'join_error','reason':'display_in_use'})
+        else:
+            allowed = False
+            if protocol == 'quizblast-display-owner':
+                try:
+                    email = require_authenticated_email(f'Bearer {credential}', SECRET_KEY, ALGORITHM)
+                    require_room_host(room_pin, email, rooms, room_host_map)
+                    allowed = True
+                except HTTPException:
+                    pass
+            elif protocol == 'quizblast-display' and len(credential) == 64 and credential.isascii():
+                allowed = compare_digest(credential, room_display_key(room_instance_map[room_pin]))
+            if not allowed:
+                await websocket.send_json({'type':'join_error','reason':'display_unauthorized'})
                 await websocket.close()
                 return
+        previous = next((p for p in rooms[room_pin] if p['name'] == 'DISPLAY'), None)
+        if previous:
+            # Only an authorized owner, room capability or current program
+            # capability can replace an existing projection.
             old_display = previous['socket']
             rooms[room_pin] = remove_connection(rooms[room_pin], old_display)
     player_token=None
