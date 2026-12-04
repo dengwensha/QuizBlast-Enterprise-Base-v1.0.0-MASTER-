@@ -229,5 +229,45 @@ class GameLoopOutageTests(unittest.IsolatedAsyncioTestCase):
             broadcast.assert_not_awaited()
 
 
+
+class PendingAnswerTests(unittest.TestCase):
+    def test_uncertain_commit_replays_same_absolute_state(self):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from sqlalchemy.exc import OperationalError
+        from app import main as m
+
+        pin = '987654'
+        states = [(m.game_phase, 'question'), (m.current_question_index, 2),
+                  (m.scores, {'Ada': 100}), (m.answered_players, set()),
+                  (m.answer_stats_map, [0,0,0,0]),
+                  (m.pending_answers, {'name':'Ada','index':2,'answer':0,'points':130})]
+        persisted = []
+
+        def save(_):
+            persisted.append((dict(m.scores[pin]), set(m.answered_players[pin]),
+                              list(m.answer_stats_map[pin])))
+            if len(persisted) == 1:
+                # Simulate successful commit whose acknowledgement is lost.
+                raise OperationalError(None, None, Exception('injected acknowledgement loss'))
+
+        with ExitStack() as stack:
+            for state, value in states:
+                stack.enter_context(patch.dict(state, {pin:value}))
+            stack.enter_context(patch.object(m, 'save_game', side_effect=save))
+            with self.assertRaises(OperationalError):
+                m.commit_pending_answer(pin)
+            self.assertEqual(m.scores[pin], {'Ada':100})
+            self.assertEqual(m.answered_players[pin], set())
+            self.assertEqual(m.answer_stats_map[pin], [0,0,0,0])
+            self.assertIn(pin, m.pending_answers)
+            m.commit_pending_answer(pin)
+            self.assertEqual(persisted[0], persisted[1])
+            self.assertEqual(m.scores[pin], {'Ada':230})
+            self.assertEqual(m.answered_players[pin], {'Ada'})
+            self.assertEqual(m.answer_stats_map[pin], [1,0,0,0])
+            self.assertNotIn(pin, m.pending_answers)
+
+
 if __name__ == '__main__':
     unittest.main()
