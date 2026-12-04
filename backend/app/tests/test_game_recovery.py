@@ -466,5 +466,43 @@ class PoolRecoveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('sensitive SQL', '\n'.join(logs.output))
 
 
+
+class DatabaseTimeoutIntegrationTests(unittest.TestCase):
+    def test_effective_postgres_statement_and_transport_settings(self):
+        from app import main as m
+        from sqlalchemy import text
+        self.assertEqual(m.engine.dialect.name, 'postgresql')
+        self.assertEqual(m.engine.pool.timeout(), 2)
+        with m.engine.connect() as connection:
+            self.assertEqual(connection.execute(text('SHOW statement_timeout')).scalar_one(), '5s')
+            # Inspect selected non-secret libpq parameters only.
+            parameters = connection.connection.driver_connection.get_dsn_parameters()
+            for name, value in {
+                'connect_timeout': '5', 'keepalives': '1',
+                'keepalives_idle': '2', 'keepalives_interval': '1',
+                'keepalives_count': '2', 'tcp_user_timeout': '4000',
+            }.items():
+                self.assertEqual(parameters.get(name), value, name)
+
+    def test_real_postgres_slow_statement_is_cancelled_and_session_recovers(self):
+        import time
+        from sqlalchemy import text
+        from sqlalchemy.exc import OperationalError
+        from app import main as m
+        started = time.monotonic()
+        with m.engine.connect() as connection:
+            with self.assertRaises(OperationalError) as raised:
+                connection.execute(text('SELECT pg_sleep(15)'))
+            elapsed = time.monotonic() - started
+            self.assertEqual(raised.exception.orig.pgcode, '57014')
+            self.assertGreaterEqual(elapsed, 4)
+            self.assertLess(elapsed, 8)
+            connection.rollback()
+            self.assertEqual(connection.execute(text('SELECT 1')).scalar_one(), 1)
+        with m.engine.connect() as connection:
+            self.assertEqual(connection.execute(text('SELECT 1')).scalar_one(), 1)
+        print(f'PASS: PostgreSQL statement cancelled after {elapsed:.3f}s; connection recovered')
+
+
 if __name__ == '__main__':
     unittest.main()
