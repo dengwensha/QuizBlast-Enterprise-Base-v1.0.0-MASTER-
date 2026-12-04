@@ -70,6 +70,8 @@ POLL_JOIN_WINDOW_SECONDS=read_positive_int(os.getenv('POLL_JOIN_WINDOW_SECONDS',
 POLL_JOIN_MAX_NEW_IDENTITIES=read_positive_int(os.getenv('POLL_JOIN_MAX_NEW_IDENTITIES','30'),'POLL_JOIN_MAX_NEW_IDENTITIES')
 poll_join_rate_limiter=SlidingWindowRateLimiter(POLL_JOIN_WINDOW_SECONDS)
 
+QUIZ_ROOM_MAX_PLAYERS=read_positive_int(os.getenv('QUIZ_ROOM_MAX_PLAYERS','120'),'QUIZ_ROOM_MAX_PLAYERS')
+
 engine=create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal=sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base=declarative_base()
@@ -1203,6 +1205,31 @@ def get_import_history(authorization: str | None = Header(default=None)):
             for row in rows
         ]
 
+def admit_quiz_player(room_pin, name, supplied_token, instance):
+    """Serialize admission on the durable room row; no await under the lock."""
+    with db_session() as db:
+        record=db.query(GameRoom).filter_by(pin=room_pin).with_for_update().first()
+        if not record or record.phase=='closed':
+            return name, None, False, 'room_closed' if record else 'room_not_found'
+        if not record.identity or record.identity.instance_id!=instance:
+            return name, None, False, 'room_instance_mismatch'
+        saved=next((p for p in record.players if p.name.casefold()==name.casefold()),None)
+        if saved:
+            if not supplied_token or not player_token_matches(saved,supplied_token):
+                return name, None, False, 'player_unauthorized'
+            return saved.name, None, True, None
+        if len(record.players)>=QUIZ_ROOM_MAX_PLAYERS:
+            return name, None, False, 'room_full'
+        if supplied_token:
+            player_token=None
+            digest=token_digest(supplied_token)
+        else:
+            player_token,digest=new_player_token()
+        record.players.append(GamePlayer(name=name,token_hash=digest))
+        db.commit()
+        return name, player_token, False, None
+
+
 @app.websocket('/ws/{room_pin}/{player_name}')
 async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str):
     clean_name=player_name.strip()
@@ -1276,23 +1303,12 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             await websocket.send_json({'type':'join_error','reason':'player_unauthorized'})
             await websocket.close()
             return
-        with db_session() as db:
-            record=db.get(GameRoom,room_pin)
-            saved=next((p for p in record.players if p.name.casefold()==normalized_name),None)
-            if saved:
-                if not supplied_token or not player_token_matches(saved,supplied_token):
-                    await websocket.send_json({'type':'join_error','reason':'player_unauthorized'})
-                    await websocket.close()
-                    return
-                clean_name=saved.name
-                returning_player=True
-            else:
-                if supplied_token:
-                    digest=token_digest(supplied_token)
-                else:
-                    player_token,digest=new_player_token()
-                record.players.append(GamePlayer(name=clean_name,token_hash=digest))
-                db.commit()
+        clean_name, player_token, returning_player, reason = admit_quiz_player(
+            room_pin, clean_name, supplied_token, websocket.query_params.get('instance'))
+        if reason:
+            await websocket.send_json({'type':'join_error','reason':reason})
+            await websocket.close()
+            return
         if normalized_name in existing and returning_player:
             old_connections=[p['socket'] for p in rooms[room_pin]
                              if p['name'].casefold()==normalized_name]
