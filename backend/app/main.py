@@ -8,7 +8,8 @@ from passlib.context import CryptContext
 from jose import jwt
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager, suppress
-import os, random, asyncio, time, uuid
+import os, random, asyncio, time, uuid, logging
+from sqlalchemy.exc import OperationalError, InterfaceError
 from app.routes.events import create_events_router
 from app.routes.polls import create_polls_router
 from app.routes.poll_excel import create_poll_excel_router
@@ -1389,53 +1390,95 @@ async def send_current_state(websocket,room_pin,player_name):
             'scores':sorted(scores[room_pin].items(),key=lambda x:x[1],reverse=True)})
         await websocket.send_json({'type':'game_over'})
 
-async def game_loop(room_pin):
-    while game_phase.get(room_pin) in {'question','result','leaderboard'}:
-        if game_phase[room_pin] in {'result','leaderboard'}:
-            await asyncio.sleep(0.1)
-            continue
-        questions=get_room_questions(room_pin); idx=current_question_index[room_pin]
-        if idx>=len(questions):
-            break
-        if question_deadline.get(room_pin) is None:
-            if remaining_seconds.get(room_pin) is None and any(
-                p['name']=='HOST' for p in rooms.get(room_pin,[])
-            ):
-                await send_question(room_pin)
-            else:
-                await asyncio.sleep(0.1)
-            continue
-        if time.time()<question_deadline[room_pin]:
-            with db_session() as db:
-                record=db.get(GameRoom,room_pin)
-                checkpoint_question(record)
-                remaining_seconds[room_pin]=record.remaining_seconds
-                db.commit()
-            await asyncio.sleep(min(0.25,max(0,question_deadline[room_pin]-time.time())))
-            continue
-        question_start_time[room_pin]=None
-        question_deadline[room_pin]=None
-        remaining_seconds[room_pin]=0
-        game_phase[room_pin]='result'
-        waiting_next_question[room_pin]=True
+def persist_loop_transition(room_pin, updates):
+    """Publish no in-memory transition until its persistence succeeds.
+
+    No await occurs while staging or restoring state. Retrying the same
+    question/result state is safe even if the commit acknowledgement was lost.
+    """
+    previous = [(state, state[room_pin]) for state, _ in updates]
+    for state, value in updates:
+        state[room_pin] = value
+    try:
         save_game(room_pin)
-        q=questions[idx]
-        await safe_broadcast_json(room_pin, {'type':'question_result','correct':q['correct'],'stats':answer_stats_map[room_pin],'explanation':q.get('explanation')})
-        leaderboard=sorted(scores[room_pin].items(), key=lambda x:x[1], reverse=True)
-        await safe_broadcast_json(room_pin, {'type':'leaderboard','scores':leaderboard})
-        await safe_broadcast_json(room_pin, {'type':'game_stage', 'phase':'result', 'index':idx})
+    except BaseException:
+        for state, value in previous:
+            state[room_pin] = value
+        raise
+
+
+async def game_loop(room_pin):
+    database_unavailable = False
+    while game_phase.get(room_pin) in {'question','result','leaderboard'}:
+        try:
+            if not await game_loop_step(room_pin):
+                break
+        except (OperationalError, InterfaceError):
+            # Fresh sessions on retry; never print exception details or URLs.
+            if not database_unavailable:
+                logging.getLogger('quizblast.game').warning('Game loop database operation unavailable; retrying')
+            database_unavailable = True
+            await asyncio.sleep(1)
+        else:
+            if database_unavailable:
+                logging.getLogger('quizblast.game').info('Game loop database operation recovered')
+                database_unavailable = False
+
+
+async def game_loop_step(room_pin):
+    if game_phase[room_pin] in {'result','leaderboard'}:
+        await asyncio.sleep(0.1)
+        return True
+    questions=get_room_questions(room_pin); idx=current_question_index[room_pin]
+    if idx>=len(questions):
+        return False
+    if question_deadline.get(room_pin) is None:
+        if remaining_seconds.get(room_pin) is None and any(
+            p['name']=='HOST' for p in rooms.get(room_pin,[])
+        ):
+            await send_question(room_pin)
+        else:
+            await asyncio.sleep(0.1)
+        return True
+    if time.time()<question_deadline[room_pin]:
+        with db_session() as db:
+            record=db.get(GameRoom,room_pin)
+            checkpoint_question(record)
+            remaining=record.remaining_seconds
+            db.commit()
+        remaining_seconds[room_pin]=remaining
+        await asyncio.sleep(min(0.25,max(0,question_deadline[room_pin]-time.time())))
+        return True
+    persist_loop_transition(room_pin, (
+        (question_start_time, None),
+        (question_deadline, None),
+        (remaining_seconds, 0),
+        (game_phase, 'result'),
+        (waiting_next_question, True),
+    ))
+    q=questions[idx]
+    await safe_broadcast_json(room_pin, {'type':'question_result','correct':q['correct'],'stats':answer_stats_map[room_pin],'explanation':q.get('explanation')})
+    leaderboard=sorted(scores[room_pin].items(), key=lambda x:x[1], reverse=True)
+    await safe_broadcast_json(room_pin, {'type':'leaderboard','scores':leaderboard})
+    await safe_broadcast_json(room_pin, {'type':'game_stage', 'phase':'result', 'index':idx})
+    return True
+
 
 async def send_question(room_pin):
     questions=get_room_questions(room_pin); idx=current_question_index.get(room_pin,0)
     if idx>=len(questions): return
-    answered_players[room_pin]=set(); answer_stats_map[room_pin]=[0,0,0,0]
     q=questions[idx]
     question_time=int(q['time'] or 15)
-    question_start_time[room_pin]=time.time()
-    remaining_seconds[room_pin]=question_time
-    question_deadline[room_pin]=question_start_time[room_pin]+question_time
-    save_game(room_pin)
+    started_at=time.time()
+    persist_loop_transition(room_pin, (
+        (answered_players, set()),
+        (answer_stats_map, [0,0,0,0]),
+        (question_start_time, started_at),
+        (remaining_seconds, question_time),
+        (question_deadline, started_at+question_time),
+    ))
     await safe_broadcast_json(room_pin, {'type':'question','question':q['question'],'image_url':q.get('image_url'),'image_alt_text':q.get('image_alt_text'),'options':q['options'],'index':idx,'question_count':len(questions),'time':q['time'],'question_duration':question_time,'deadline_epoch':question_deadline[room_pin],'server_time_epoch':time.time()})
+
 
 async def safe_broadcast_json(room_pin, payload):
     await send_to_room(rooms, room_pin, payload)
