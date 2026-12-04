@@ -137,5 +137,97 @@ class GameRecoveryTests(unittest.TestCase):
             self.assertEqual(snapshot['stats'], [1, 0, 0, 0])
 
 
+
+class GameLoopOutageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_read_checkpoint_and_result_failure_retry_without_false_publication(self):
+        from contextlib import ExitStack, contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from sqlalchemy.exc import OperationalError
+        from app import main as m
+
+        pin = '987654'
+        failure = OperationalError(None, None, Exception('injected outage'))
+        question = {'question': 'Q', 'options': ['A','B','C','D'], 'correct': 0, 'time': 15}
+        states = [(m.game_phase, 'question'), (m.current_question_index, 0),
+                  (m.question_start_time, 85), (m.question_deadline, 100),
+                  (m.remaining_seconds, 15), (m.waiting_next_question, False),
+                  (m.answer_stats_map, [1,0,0,0]), (m.scores, {'Ada': 100})]
+        commits = []
+        saves = []
+        sleeps = []
+        clock = [90]
+
+        @contextmanager
+        def fake_db():
+            def commit():
+                commits.append(1)
+                if len(commits) == 1:
+                    raise failure
+            yield SimpleNamespace(get=lambda *args: SimpleNamespace(remaining_seconds=9),
+                                  commit=commit)
+
+        def save(_):
+            saves.append(1)
+            if len(saves) == 1:
+                raise failure
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            if len(saves) == 1:
+                self.assertEqual(m.game_phase[pin], 'question')
+                self.assertEqual(m.question_deadline[pin], 100)
+                self.assertFalse(m.waiting_next_question[pin])
+                self.assertEqual(broadcast.await_count, 0)
+            if commits and len(commits) == 1:
+                self.assertEqual(m.remaining_seconds[pin], 15)
+            if len(commits) == 2:
+                clock[0] = 101
+            if m.game_phase[pin] == 'result':
+                m.game_phase[pin] = 'completed'
+
+        with ExitStack() as stack:
+            for state, value in states:
+                stack.enter_context(patch.dict(state, {pin: value}))
+            stack.enter_context(patch.object(m, 'get_room_questions',
+                side_effect=[failure, [question], [question], [question], [question]]))
+            stack.enter_context(patch.object(m, 'db_session', fake_db))
+            stack.enter_context(patch.object(m, 'checkpoint_question'))
+            stack.enter_context(patch.object(m, 'save_game', side_effect=save))
+            stack.enter_context(patch.object(m.time, 'time', side_effect=lambda: clock[0]))
+            stack.enter_context(patch.object(m.asyncio, 'sleep', side_effect=sleep))
+            broadcast = stack.enter_context(patch.object(m, 'safe_broadcast_json', new_callable=AsyncMock))
+            await m.game_loop(pin)
+            self.assertEqual(len(commits), 2)
+            self.assertEqual(len(saves), 2)
+            self.assertEqual(sleeps.count(1), 3)
+            self.assertEqual([call.args[1]['type'] for call in broadcast.await_args_list],
+                             ['question_result', 'leaderboard', 'game_stage'])
+
+    async def test_question_start_failure_restores_state_without_broadcast(self):
+        from contextlib import ExitStack
+        from unittest.mock import AsyncMock, patch
+        from sqlalchemy.exc import OperationalError
+        from app import main as m
+
+        pin = '987654'
+        states = [(m.current_question_index, 0), (m.question_start_time, None),
+                  (m.question_deadline, None), (m.remaining_seconds, None),
+                  (m.answered_players, {'Ada'}), (m.answer_stats_map, [1,0,0,0])]
+        question = {'question': 'Q', 'options': ['A','B','C','D'], 'correct': 0, 'time': 15}
+        with ExitStack() as stack:
+            for state, value in states:
+                stack.enter_context(patch.dict(state, {pin: value}))
+            stack.enter_context(patch.object(m, 'get_room_questions', return_value=[question]))
+            stack.enter_context(patch.object(m, 'save_game',
+                side_effect=OperationalError(None, None, Exception('injected outage'))))
+            broadcast = stack.enter_context(patch.object(m, 'safe_broadcast_json', new_callable=AsyncMock))
+            with self.assertRaises(OperationalError):
+                await m.send_question(pin)
+            for state, value in states:
+                self.assertEqual(state[pin], value)
+            broadcast.assert_not_awaited()
+
+
 if __name__ == '__main__':
     unittest.main()
