@@ -33,6 +33,7 @@ from app.services.host_authorization import (
     require_room_host,
 )
 from app.services.answer_acceptance import valid_answer, answer_is_open
+from app.services.quiz_nickname import nickname_key, valid_new_nickname
 from app.services.game_progression import next_question_index, next_stage
 from app.services.room_connections import remove_connection, send_to_room
 from app.services.game_recovery import (
@@ -1205,7 +1206,7 @@ def get_import_history(authorization: str | None = Header(default=None)):
             for row in rows
         ]
 
-def admit_quiz_player(room_pin, name, supplied_token, instance):
+def admit_quiz_player(room_pin, name, supplied_token, instance, raw_name=None):
     """Serialize admission on the durable room row; no await under the lock."""
     with db_session() as db:
         record=db.query(GameRoom).filter_by(pin=room_pin).with_for_update().first()
@@ -1218,6 +1219,10 @@ def admit_quiz_player(room_pin, name, supplied_token, instance):
             if not supplied_token or not player_token_matches(saved,supplied_token):
                 return name, None, False, 'player_unauthorized'
             return saved.name, None, True, None
+        if not valid_new_nickname(name if raw_name is None else raw_name):
+            return name, None, False, 'invalid_name'
+        if any(nickname_key(p.name)==nickname_key(name) for p in record.players):
+            return name, None, False, 'duplicate_name'
         if len(record.players)>=QUIZ_ROOM_MAX_PLAYERS:
             return name, None, False, 'room_full'
         if supplied_token:
@@ -1244,7 +1249,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
         else None
     )
     await websocket.accept(subprotocol=negotiated_protocol)
-    if not clean_name:
+    if not clean_name or (clean_name.casefold() in {'host','display'} and player_name!=clean_name):
         await websocket.send_json({'type':'join_error','reason':'invalid_name'}); await websocket.close(); return
     if room_pin not in rooms:
         with db_session() as db:
@@ -1304,7 +1309,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             await websocket.close()
             return
         clean_name, player_token, returning_player, reason = admit_quiz_player(
-            room_pin, clean_name, supplied_token, websocket.query_params.get('instance'))
+            room_pin, clean_name, supplied_token, websocket.query_params.get('instance'), raw_name=player_name)
         if reason:
             await websocket.send_json({'type':'join_error','reason':reason})
             await websocket.close()
