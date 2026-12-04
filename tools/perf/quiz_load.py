@@ -35,6 +35,8 @@ async def run(args):
     delivery_ms = []
     messages = 0
     reconnect_ms = []
+    close_ms = []
+    handshake_snapshot_ms = []
     unexpected_disconnects = 0
     answered_reconnects = 0
     previous_scores = { }
@@ -160,12 +162,21 @@ async def run(args):
                         acknowledged_score = dict(ack["scores"])[name]
                     if reconnect:
                         begin = time.monotonic()
-                        await socket.close()
+                        if args.reconnect_mode == "abort":
+                            # Model abrupt transport loss, not the graceful close handshake.
+                            # AsyncExitStack retains ownership of the old connection.
+                            socket.transport.abort()
+                        else:
+                            await socket.close()
+                        close_ms.append((time.monotonic() - begin) * 1000)
                         await asyncio.sleep(0.2)
+                        handshake_begin = time.monotonic()
                         socket = await open_socket(name, ["quizblast-player", player_tokens[name]])
                         sockets[player_index + 2] = socket
                         snapshot = await until(socket, lambda e: e.get("type") == "question" and e.get("is_snapshot") is True, args.seconds)
-                        reconnect_ms.append((time.monotonic() - begin) * 1000)
+                        snapshot_at = time.monotonic()
+                        reconnect_ms.append((snapshot_at - begin) * 1000)
+                        handshake_snapshot_ms.append((snapshot_at - handshake_begin) * 1000)
                         require(snapshot["index"] == idx and snapshot["question_duration"] == args.seconds, "Reconnect snapshot mismatch")
                         require(snapshot.get("answered") is already_answered and 0 < snapshot["time"] <= args.seconds, "Reconnect state mismatch")
                         if already_answered:
@@ -231,14 +242,19 @@ async def run(args):
     finally:
         print(json.dumps({"observed_unexpected_socket_errors": unexpected_disconnects,
                           "completed_answers": counted, "observed_reconnects": len(reconnect_ms),
-                          "answered_reconnects": answered_reconnects}))
+                          "answered_reconnects": answered_reconnects,
+                          "reconnect_mode": args.reconnect_mode,
+                          "observed_close_samples": len(close_ms),
+                          "close_p95_ms": round(p95(close_ms), 1) if close_ms else None,
+                          "handshake_snapshot_p95_ms": round(p95(handshake_snapshot_ms), 1) if handshake_snapshot_ms else None,
+                          "reconnect_p95_ms": round(p95(reconnect_ms), 1) if reconnect_ms else None}))
         if started and not completed:
             try:
                 await api("POST", f"/end-game/{pin}", token=token)
             except Exception:
                 print("Cleanup incomplete: inspect isolated staging room.")
     require(counted == args.players * args.questions, "Total count mismatch")
-    require(len(reconnect_ms) == args.reconnect_players * args.questions, "Reconnect count mismatch")
+    require(len(reconnect_ms) == len(close_ms) == len(handshake_snapshot_ms) == args.reconnect_players * args.questions, "Reconnect count mismatch")
     require(unexpected_disconnects == 0, "Unexpected socket closure")
     require(len(delivery_ms) == (args.players + 2) * args.questions, "Missing delivery samples")
     require(min(delivery_ms) >= -args.clock_error_ms, "Clock skew invalidates latency sample")
@@ -249,7 +265,10 @@ async def run(args):
     if pdf_data is not None:
         require(pdf_metrics is not None, "PDF metrics missing")
         print(json.dumps({"pdf": pdf_metrics}))
-    print("PASS: bounded isolated Quiz scenario (server metrics separately required)")
+    if args.reconnect_mode == "graceful":
+        print("DIAGNOSTIC ONLY: graceful close scenario; not abrupt reconnect acceptance")
+    else:
+        print("PASS: bounded isolated Quiz scenario (server metrics separately required)")
 
 
 def main():
@@ -258,6 +277,8 @@ def main():
     p.add_argument("--api-prefix", choices=["/api", ""], default="/api")
     p.add_argument("--players", type=int, choices=range(1, 201), default=100)
     p.add_argument("--reconnect-players", type=int, choices=range(0, 21), default=0)
+    p.add_argument("--reconnect-mode", choices=["abort", "graceful"], default="abort",
+                   help="Abrupt transport loss for acceptance; graceful close for separate diagnosis")
     p.add_argument("--pdf", help="Explicit non-sensitive PDF fixture path")
     p.add_argument("--pdf-pages", type=int, choices=range(1, 31))
     p.add_argument("--questions", type=int, choices=range(1, 11), default=10)
