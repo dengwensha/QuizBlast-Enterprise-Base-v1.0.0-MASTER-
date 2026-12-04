@@ -360,5 +360,111 @@ class QuizNicknameTests(unittest.TestCase):
                 db.commit()
 
 
+
+class PoolRecoveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_postgres_pool_timeout_recovers_result_and_next_question(self):
+        """Force an actual QueuePool timeout on a disposable test engine."""
+        import asyncio
+        import time
+        from contextlib import ExitStack
+        from unittest.mock import AsyncMock, patch
+        from sqlalchemy.orm import sessionmaker
+        from app import main as m
+
+        self.assertEqual(m.engine.dialect.name, 'postgresql')
+        engine = create_engine(m.DATABASE_URL, pool_size=1, max_overflow=0,
+                               pool_timeout=0.2, pool_pre_ping=True)
+        pin = str(100000 + uuid.uuid4().int % 900000)
+        quiz_id = None
+        held = None
+        task = None
+        try:
+            with Session(engine) as db:
+                self.assertIsNone(db.get(GameRoom, pin))
+                quiz = m.Quiz(title='SR05 isolated pool recovery', owner_email='pool@example.com')
+                db.add(quiz)
+                db.flush()
+                quiz_id = quiz.id
+                for number in (1, 2):
+                    db.add(m.Question(quiz_id=quiz_id, question=f'Q{number}',
+                                      option1='A', option2='B', option3='C', option4='D',
+                                      correct=0, time=10))
+                db.add(GameRoom(pin=pin, quiz_id=quiz_id, host_email='pool@example.com',
+                                phase='question', question_index=0,
+                                identity=RoomIdentity(instance_id=uuid.uuid4().hex)))
+                db.commit()
+            now = time.time()
+            states = [(m.game_phase, 'question'), (m.current_question_index, 0),
+                      (m.question_start_time, now-10), (m.question_deadline, now-1),
+                      (m.remaining_seconds, 1), (m.waiting_next_question, False),
+                      (m.answer_stats_map, [0,0,0,0]), (m.scores, {}),
+                      (m.answered_players, set()), (m.rooms, []),
+                      (m.room_quiz_map, quiz_id)]
+            with ExitStack() as stack:
+                for state, value in states:
+                    stack.enter_context(patch.dict(state, {pin: value}))
+                stack.enter_context(patch.object(m, 'SessionLocal', sessionmaker(
+                    bind=engine, autoflush=False, autocommit=False)))
+                broadcast = stack.enter_context(patch.object(m, 'safe_broadcast_json', new_callable=AsyncMock))
+                held = engine.connect()
+                with self.assertLogs('quizblast.game', level='WARNING') as logs:
+                    task = asyncio.create_task(m.game_loop(pin))
+                    await asyncio.sleep(0.4)
+                    self.assertFalse(task.done(), 'Pool timeout killed game loop')
+                    self.assertEqual(m.game_phase[pin], 'question')
+                    broadcast.assert_not_awaited()
+                    held.close()
+                    held = None
+                    async with asyncio.timeout(5):
+                        while not any(call.args[1]['type']=='question_result'
+                                      for call in broadcast.await_args_list):
+                            await asyncio.sleep(0.05)
+                    self.assertFalse(task.done())
+                    self.assertTrue(any('retrying' in msg for msg in logs.output))
+                    with Session(engine) as db:
+                        self.assertEqual(db.get(GameRoom, pin).phase, 'result')
+                    m.current_question_index[pin] = 1
+                    m.game_phase[pin] = 'question'
+                    await m.send_question(pin)
+                    self.assertTrue(any(call.args[1].get('question')=='Q2'
+                                        for call in broadcast.await_args_list))
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                task = None
+        finally:
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if held is not None:
+                held.close()
+            if quiz_id is not None:
+                with Session(engine) as db:
+                    room = db.get(GameRoom, pin)
+                    if room is not None:
+                        db.delete(room)
+                    quiz = db.get(m.Quiz, quiz_id)
+                    if quiz is not None:
+                        db.delete(quiz)
+                    db.commit()
+            engine.dispose()
+
+    async def test_unexpected_failure_is_logged_and_not_retried(self):
+        from unittest.mock import AsyncMock, patch
+        from sqlalchemy.exc import ProgrammingError
+        from app import main as m
+        pin = '987654'
+        failure = ProgrammingError('sensitive SQL', {}, Exception('secret'))
+        with patch.dict(m.game_phase, {pin: 'question'}), \
+             patch.object(m, 'game_loop_step', new_callable=AsyncMock) as step:
+            step.side_effect = failure
+            with self.assertLogs('quizblast.game', level='ERROR') as logs:
+                with self.assertRaises(ProgrammingError):
+                    await m.game_loop(pin)
+            step.assert_awaited_once()
+            self.assertNotIn('secret', '\n'.join(logs.output))
+            self.assertNotIn('sensitive SQL', '\n'.join(logs.output))
+
+
 if __name__ == '__main__':
     unittest.main()
