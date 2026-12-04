@@ -7,8 +7,8 @@ import PlayerResultReveal from "./PlayerResultReveal";
 import PlayerLeaderboard from "./PlayerLeaderboard";
 import "./player-question-stage.css";
 
-export default function PlayerQuestionStage({ question, questionImage, questionImageAlt, timeLeft, questionDuration, answerCount, totalPlayers, options, sendAnswer, answered, paused, questionResult, gameStage, optionColors, visibleLeaderboard, currentQuestionIndex, totalQuestions, styles }) {
-  const disabled = answered || paused || timeLeft <= 0;
+export default function PlayerQuestionStage({ question, questionImage, questionImageAlt, timeLeft, questionDuration, answerCount, totalPlayers, options, sendAnswer, answered, answerStatus, paused, questionResult, gameStage, optionColors, visibleLeaderboard, currentQuestionIndex, totalQuestions, styles }) {
+  const disabled = answered || answerStatus === "pending" || paused || timeLeft <= 0 || !!questionResult;
   const progress = questionProgressPercent(timeLeft, questionDuration);
 
   if (gameStage === "leaderboard") return <PlayerLeaderboard visibleLeaderboard={visibleLeaderboard} />;
@@ -25,6 +25,8 @@ export default function PlayerQuestionStage({ question, questionImage, questionI
     <div className="qb-player-question__answers" aria-label="Cevap seçenekleri">
       {options.map((option, index) => <Button key={index} type="button" className={`qb-answer qb-answer--${index + 1}`} disabled={disabled} onClick={() => sendAnswer(index)} style={{ "--qb-answer-fallback": optionColors[index] }}>{option}</Button>)}
     </div>
+    {answerStatus === "pending" && !questionResult && <p role="status">Cevabın kaydı doğrulanıyor…</p>}
+    {(answerStatus === "retry" || answerStatus === "rejected") && !questionResult && <p role="alert">Cevabın kaydedilemedi. Süre varsa tekrar deneyebilirsin.</p>}
     {answered && !questionResult && <Alert variant="success" role="note" title="✅ Cevabın alındı">Diğer oyuncular bekleniyor.</Alert>}
     {questionResult && <PlayerResultReveal questionResult={questionResult} options={options} optionColors={optionColors} />}
 
