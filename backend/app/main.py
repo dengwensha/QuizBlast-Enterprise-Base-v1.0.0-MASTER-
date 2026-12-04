@@ -261,6 +261,7 @@ rooms={}; scores={}; current_question_index={}; answered_players={}; room_quiz_m
 game_phase={}; remaining_seconds={}; question_deadline={}
 room_instance_map={}
 pending_answers={}
+pending_host_transitions={}
 closed_room_cleanup_task=None
 
 
@@ -706,6 +707,8 @@ async def close_room(room_pin: str, authorization: str | None = Header(default=N
     require_room_host(room_pin, email, rooms, room_host_map)
     if room_pin in pending_answers:
         raise HTTPException(503, detail='answer_persistence_pending')
+    if room_pin in pending_host_transitions:
+        raise HTTPException(503, detail='host_transition_pending')
     with db_session() as db:
         db.query(Quiz).filter(Quiz.id == room_quiz_map[room_pin]).with_for_update().one()
         record = db.get(GameRoom, room_pin)
@@ -763,6 +766,8 @@ async def start_game(
     )
     if room_pin in pending_answers:
         raise HTTPException(503, detail='answer_persistence_pending')
+    if room_pin in pending_host_transitions:
+        raise HTTPException(503, detail='host_transition_pending')
 
     if game_phase[room_pin] == 'completed':
         with db_session() as db:
@@ -812,6 +817,8 @@ async def pause_game(
     require_room_host(room_pin, email, rooms, room_host_map)
     if room_pin in pending_answers:
         raise HTTPException(503, detail='answer_persistence_pending')
+    if room_pin in pending_host_transitions:
+        raise HTTPException(503, detail='host_transition_pending')
     if game_phase.get(room_pin) != 'question' or question_deadline.get(room_pin) is None:
         raise HTTPException(status_code=409, detail='game_not_running')
 
@@ -838,6 +845,8 @@ async def resume_game(
     require_room_host(room_pin, email, rooms, room_host_map)
     if room_pin in pending_answers:
         raise HTTPException(503, detail='answer_persistence_pending')
+    if room_pin in pending_host_transitions:
+        raise HTTPException(503, detail='host_transition_pending')
     if game_phase.get(room_pin) != 'question' or question_deadline.get(room_pin) is not None:
         raise HTTPException(status_code=409, detail='game_not_paused')
     if remaining_seconds.get(room_pin) is None:
@@ -869,23 +878,12 @@ async def end_game(
     require_room_host(room_pin, email, rooms, room_host_map)
     if room_pin in pending_answers:
         raise HTTPException(503, detail='answer_persistence_pending')
+    if room_pin in pending_host_transitions and pending_host_transitions[room_pin] != 'completed':
+        raise HTTPException(503, detail='host_transition_pending')
     if game_phase.get(room_pin) not in {'question', 'result', 'leaderboard'}:
         raise HTTPException(status_code=409, detail='game_not_running')
 
-    game_phase[room_pin] = 'completed'
-    waiting_next_question[room_pin] = False
-    question_start_time[room_pin] = None
-    remaining_seconds[room_pin] = None
-    question_deadline[room_pin] = None
-    task = game_tasks.pop(room_pin, None)
-    if task and not task.done():
-        task.cancel()
-    save_game(room_pin)
-    await safe_broadcast_json(room_pin, {
-        'type': 'leaderboard',
-        'scores': sorted(scores[room_pin].items(), key=lambda x: x[1], reverse=True),
-    })
-    await safe_broadcast_json(room_pin, {'type': 'game_over'})
+    await request_host_transition(room_pin, 'completed')
     return {'status': 'completed'}
 
 
@@ -899,6 +897,8 @@ async def reveal_leaderboard(
     require_room_host(room_pin, email, rooms, room_host_map)
     if room_pin in pending_answers:
         raise HTTPException(503, detail='answer_persistence_pending')
+    if room_pin in pending_host_transitions and pending_host_transitions[room_pin] != 'leaderboard':
+        raise HTTPException(503, detail='host_transition_pending')
     index = current_question_index[room_pin]
     if expected_index is not None and expected_index != index:
         raise HTTPException(status_code=409, detail='stale_question_transition')
@@ -906,12 +906,7 @@ async def reveal_leaderboard(
         return {'status': 'leaderboard', 'question_index': index, 'already_revealed': True}
     if next_stage(game_phase.get(room_pin), 'reveal_leaderboard') is None:
         raise HTTPException(status_code=409, detail='question_result_not_ready')
-    game_phase[room_pin] = 'leaderboard'
-    save_game(room_pin)
-    await safe_broadcast_json(room_pin, {
-        'type': 'game_stage', 'phase': 'leaderboard',
-        'index': current_question_index[room_pin],
-    })
+    await request_host_transition(room_pin, 'leaderboard')
     return {'status': 'leaderboard', 'question_index': current_question_index[room_pin]}
 
 
@@ -935,6 +930,8 @@ async def next_question(
     )
     if room_pin in pending_answers:
         raise HTTPException(503, detail='answer_persistence_pending')
+    if room_pin in pending_host_transitions:
+        raise HTTPException(503, detail='host_transition_pending')
 
     index = current_question_index.get(room_pin, 0)
     if expected_index is not None and index == expected_index + 1 and game_phase.get(room_pin) == 'question':
@@ -1424,7 +1421,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
         if player_token:
             await websocket.send_json({'type':'player_session','token':player_token})
         await broadcast_players(room_pin)
-        if is_host and game_phase[room_pin]=='question' and question_deadline.get(room_pin) is None and remaining_seconds.get(room_pin) is not None:
+        if is_host and room_pin not in pending_host_transitions and game_phase[room_pin]=='question' and question_deadline.get(room_pin) is None and remaining_seconds.get(room_pin) is not None:
             with db_session() as db:
                 record=db.get(GameRoom,room_pin)
                 resume_question(record)
@@ -1451,6 +1448,9 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                     continue
                 if clean_name in answered_players[room_pin]:
                     await websocket.send_json({'type':'answer_status','index':current_question_index[room_pin],'status':'accepted'})
+                    continue
+                if room_pin in pending_host_transitions:
+                    await websocket.send_json({'type':'answer_status','index':idx,'status':'retry'})
                     continue
                 if room_pin in pending_answers:
                     status = 'pending' if pending_answers[room_pin]['name']==clean_name else 'retry'
@@ -1490,7 +1490,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
     finally:
         if room_pin in rooms:
             rooms[room_pin]=remove_connection(rooms[room_pin],websocket)
-            if is_host and not any(p['name']=='HOST' for p in rooms[room_pin]) and game_phase.get(room_pin)=='question':
+            if is_host and room_pin not in pending_host_transitions and not any(p['name']=='HOST' for p in rooms[room_pin]) and game_phase.get(room_pin)=='question':
                 with db_session() as db:
                     record=db.get(GameRoom,room_pin)
                     pause_question(record)
@@ -1552,6 +1552,41 @@ def persist_loop_transition(room_pin, updates):
         raise
 
 
+async def apply_pending_host_transition(room_pin):
+    target = pending_host_transitions[room_pin]
+    updates = [(game_phase, target)]
+    if target == 'completed':
+        updates.extend(((waiting_next_question, False), (question_start_time, None),
+                        (remaining_seconds, None), (question_deadline, None)))
+    # No await until durable save succeeds; on ambiguous commit retain the
+    # intent and replay the absolute transition, not a different game state.
+    persist_loop_transition(room_pin, updates)
+    del pending_host_transitions[room_pin]
+    if target == 'completed':
+        task = game_tasks.pop(room_pin, None)
+        if task and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+        await safe_broadcast_json(room_pin, {
+            'type': 'leaderboard',
+            'scores': sorted(scores[room_pin].items(), key=lambda x: x[1], reverse=True),
+        })
+        await safe_broadcast_json(room_pin, {'type': 'game_over'})
+    else:
+        await safe_broadcast_json(room_pin, {
+            'type': 'game_stage', 'phase': 'leaderboard',
+            'index': current_question_index[room_pin],
+        })
+
+
+async def request_host_transition(room_pin, target):
+    pending_host_transitions[room_pin] = target
+    try:
+        await apply_pending_host_transition(room_pin)
+    except RETRYABLE_GAME_DB_ERRORS:
+        # Keep the intent frozen until the loop or same authorized request retries.
+        raise HTTPException(503, detail='host_transition_pending') from None
+
+
 async def game_loop(room_pin):
     database_unavailable = False
     while game_phase.get(room_pin) in {'question','result','leaderboard'}:
@@ -1602,6 +1637,9 @@ async def publish_answer(room_pin, name, index):
 
 
 async def game_loop_step(room_pin):
+    if room_pin in pending_host_transitions:
+        await apply_pending_host_transition(room_pin)
+        return game_phase.get(room_pin) != 'completed'
     if room_pin in pending_answers:
         pending=pending_answers[room_pin]
         commit_pending_answer(room_pin)
