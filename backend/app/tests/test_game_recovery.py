@@ -315,5 +315,50 @@ class RoomCapacityTests(unittest.TestCase):
                 db.commit()
 
 
+
+class QuizNicknameTests(unittest.TestCase):
+    def test_new_name_policy(self):
+        from app.services.quiz_nickname import nickname_key, valid_new_nickname
+        for name in ('İlkay', 'Çağrı', 'Özge Şahin', 'Işık', 'A'*24, 'Cafe\u0301'):
+            with self.subTest(name=name):
+                self.assertTrue(valid_new_nickname(name))
+        for name in ('', '   ', 'A'*25, 'A\u200bda', 'A\u202eda', 'Ada\n',
+                     'Ada\x00', '\u034f', '\u3164', 'A\ufe0f',
+                     'ＨＯＳＴ', 'ＤＩＳＰＬＡＹ', 'host', 'display'):
+            with self.subTest(name=repr(name)):
+                self.assertFalse(valid_new_nickname(name))
+        self.assertEqual(nickname_key('Café'), nickname_key('Cafe\u0301'))
+        self.assertNotEqual(nickname_key('Işık'), nickname_key('Isik'))
+
+    def test_legacy_token_rejoin_and_new_collision_rejection(self):
+        from app import main as m
+        pin = str(100000 + uuid.uuid4().int % 900000)
+        instance = uuid.uuid4().hex
+        token, digest = new_player_token()
+        legacy = 'Old\u200bName'
+        with m.db_session() as db:
+            self.assertIsNone(db.get(GameRoom, pin))
+            db.add(GameRoom(pin=pin, quiz_id=7, host_email='names@example.com',
+                            identity=RoomIdentity(instance_id=instance),
+                            players=[GamePlayer(name=legacy, token_hash=digest),
+                                     GamePlayer(name='Café', token_hash=digest)]))
+            db.commit()
+        try:
+            self.assertEqual(m.admit_quiz_player(pin, legacy, token, instance),
+                             (legacy, None, True, None))
+            self.assertEqual(m.admit_quiz_player(pin, legacy, None, instance)[3], 'player_unauthorized')
+            self.assertEqual(m.admit_quiz_player(pin, 'Cafe\u0301', None, instance)[3], 'duplicate_name')
+            self.assertEqual(m.admit_quiz_player(pin, 'Ada', None, instance, raw_name='Ada\n')[3], 'invalid_name')
+            self.assertEqual(m.admit_quiz_player(pin, 'ＨＯＳＴ', None, instance)[3], 'invalid_name')
+            self.assertEqual(m.admit_quiz_player(pin, 'Çağrı', None, instance)[3], None)
+            with m.db_session() as db:
+                self.assertEqual({p.name for p in db.get(GameRoom, pin).players},
+                                 {legacy, 'Café', 'Çağrı'})
+        finally:
+            with m.db_session() as db:
+                db.delete(db.get(GameRoom, pin))
+                db.commit()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -215,7 +215,8 @@ export function useGameSession({
           callbacksRef.current.onRoomClosed?.();
         } else {
         alert(
-          data.reason === "room_full" ? "Oda kapasitesi doldu. Etkinlik yöneticisine danış."
+          data.reason === "invalid_name" ? "Oyuncu adı 1–24 karakter olmalı; görünmez veya kontrol karakterleri ve ayrılmış adlar kullanılamaz."
+            : data.reason === "room_full" ? "Oda kapasitesi doldu. Etkinlik yöneticisine danış."
             : data.reason === "display_in_use" ? "Bu odada zaten bir Display bağlı."
             : data.reason === "duplicate_name"
             ? "Bu isim zaten odada. Farklı bir isim gir."
