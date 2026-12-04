@@ -7,14 +7,14 @@ import PlayerQuestionStage from "./PlayerQuestionStage";
 import ResultReveal from "./ResultReveal";
 import LeaderboardBoard from "./LeaderboardBoard";
 
-export default function QuestionGame({ question, questionImage, questionImageAlt, timeLeft, questionDuration, answerCount, totalPlayers, mode, playerName, options, sendAnswer, answered, paused, questionResult, gameStage, optionColors, visibleLeaderboard, nextQuestion, revealLeaderboard, currentQuestionIndex, totalQuestions, styles }) {
+export default function QuestionGame({ question, questionImage, questionImageAlt, timeLeft, questionDuration, answerCount, totalPlayers, mode, playerName, options, sendAnswer, answered, answerStatus, paused, questionResult, gameStage, optionColors, visibleLeaderboard, nextQuestion, revealLeaderboard, currentQuestionIndex, totalQuestions, styles }) {
   const safeOptions = Array.isArray(options) ? options : [];
 
   if (gameStage === "leaderboard" && mode !== "host" && playerName === "DISPLAY") return <LeaderboardBoard visibleLeaderboard={visibleLeaderboard} styles={styles} />;
 
   if (mode === "host") return <HostLiveStage {...{ question, questionImage, questionImageAlt, timeLeft, questionDuration, answerCount, totalPlayers, options: safeOptions, optionColors, questionResult, gameStage, visibleLeaderboard, nextQuestion, revealLeaderboard, currentQuestionIndex, totalQuestions, styles }} />;
 
-  if (mode === "player" && playerName !== "DISPLAY") return <PlayerQuestionStage {...{ question, questionImage, questionImageAlt, timeLeft, questionDuration, answerCount, totalPlayers, options: safeOptions, sendAnswer, answered, paused, questionResult, gameStage, optionColors, visibleLeaderboard, currentQuestionIndex, totalQuestions, styles }} />;
+  if (mode === "player" && playerName !== "DISPLAY") return <PlayerQuestionStage {...{ question, questionImage, questionImageAlt, timeLeft, questionDuration, answerCount, totalPlayers, options: safeOptions, sendAnswer, answered, answerStatus, paused, questionResult, gameStage, optionColors, visibleLeaderboard, currentQuestionIndex, totalQuestions, styles }} />;
 
   return <>
     {paused && <p role="status">Host bekleniyor; oyun duraklatıldı.</p>}
