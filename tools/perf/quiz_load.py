@@ -13,6 +13,7 @@ from pathlib import Path
 from hashlib import sha256
 
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
 
 
 def require(ok, label):
@@ -34,6 +35,9 @@ async def run(args):
     delivery_ms = []
     messages = 0
     reconnect_ms = []
+    unexpected_disconnects = 0
+    answered_reconnects = 0
+    previous_scores = { }
     player_tokens = {}
     pdf_metrics = None
     pdf_data = None
@@ -58,10 +62,14 @@ async def run(args):
         return await asyncio.to_thread(request, method, path, data, token)
 
     async def until(socket, predicate, timeout=40):
-        nonlocal messages
+        nonlocal messages, unexpected_disconnects
         async with asyncio.timeout(timeout):
             while True:
-                event = json.loads(await socket.recv())
+                try:
+                    event = json.loads(await socket.recv())
+                except ConnectionClosed:
+                    unexpected_disconnects += 1
+                    raise
                 messages += 1
                 require(event.get("type") != "join_error", "Join rejected")
                 if predicate(event):
@@ -93,6 +101,7 @@ async def run(args):
     pin = room["room_pin"]
     instance = (await api("GET", f"/room-instance/{pin}"))["instance_id"]
     names = [f"PERF-{i:03d}" for i in range(args.players)]
+    previous_scores = {name: 0 for name in names}
     expected = set(names + ["HOST", "DISPLAY"])
     started = False
     completed = False
@@ -122,6 +131,7 @@ async def run(args):
             question_seen = asyncio.Event()
 
             async def question(socket, idx, player_index):
+                nonlocal answered_reconnects, unexpected_disconnects
                 player = player_index >= 0
                 event = await until(socket, lambda e: e.get("type") == "question" and e.get("index") == idx)
                 # Estimate cross-machine latency from server wall clock; clock sync is a prerequisite.
@@ -132,20 +142,47 @@ async def run(args):
                     question_seen.set()
                 if player:
                     await asyncio.sleep(0.3)
-                    if player_index < args.reconnect_players:
-                        name = names[player_index]
+                    name = names[player_index]
+                    reconnect = player_index < args.reconnect_players
+                    # Alternate before/after-answer recovery across identities and questions.
+                    already_answered = reconnect and (player_index + idx) % 2 == 0
+                    async def send_answer():
+                        nonlocal unexpected_disconnects
+                        try:
+                            await socket.send(json.dumps({"type": "answer", "answer": 0}))
+                        except ConnectionClosed:
+                            unexpected_disconnects += 1
+                            raise
+                    if already_answered:
+                        await send_answer()
+                        ack = await until(socket, lambda e: e.get("type") == "leaderboard" and
+                                          any(n == name and score > previous_scores[name] for n, score in e["scores"]), args.seconds)
+                        acknowledged_score = dict(ack["scores"])[name]
+                    if reconnect:
+                        begin = time.monotonic()
                         await socket.close()
                         await asyncio.sleep(0.2)
-                        begin = time.monotonic()
                         socket = await open_socket(name, ["quizblast-player", player_tokens[name]])
                         sockets[player_index + 2] = socket
                         snapshot = await until(socket, lambda e: e.get("type") == "question" and e.get("is_snapshot") is True, args.seconds)
-                        require(snapshot["index"] == idx and snapshot["question_duration"] == args.seconds, "Reconnect snapshot mismatch")
-                        require(snapshot.get("answered") is False and snapshot["time"] > 0 and snapshot["time"] <= args.seconds, "Reconnect state mismatch")
                         reconnect_ms.append((time.monotonic() - begin) * 1000)
-                    await socket.send(json.dumps({"type": "answer", "answer": 0}))
+                        require(snapshot["index"] == idx and snapshot["question_duration"] == args.seconds, "Reconnect snapshot mismatch")
+                        require(snapshot.get("answered") is already_answered and 0 < snapshot["time"] <= args.seconds, "Reconnect state mismatch")
+                        if already_answered:
+                            board = await until(socket, lambda e: e.get("type") == "leaderboard", args.seconds)
+                            require(dict(board["scores"]).get(name) == acknowledged_score, "Recovered score mismatch")
+                            answered_reconnects += 1
+                    if not already_answered:
+                        await send_answer()
                 result = await until(socket, lambda e: e.get("type") == "question_result", args.seconds + 30)
                 require(result["stats"] == [args.players, 0, 0, 0], "Answer count mismatch")
+                board = await until(socket, lambda e: e.get("type") == "leaderboard")
+                rows = board["scores"]
+                scores = dict(rows)
+                require(len(rows) == len(scores) == args.players and set(scores) == set(names), "Leaderboard identity mismatch")
+                require(all(type(score) is int and 100 <= score - previous_scores[name] <= 100 + args.seconds * 10
+                            for name, score in scores.items()), "Individual score increment mismatch")
+                return scores
 
             for idx in range(args.questions):
                 tasks = [asyncio.create_task(question(sock, idx, i - 2)) for i, sock in enumerate(sockets)]
@@ -162,7 +199,9 @@ async def run(args):
                         await asyncio.wait_for(question_seen.wait(), timeout=30)
                         require(not all(task.done() for task in tasks), "No active quiz during PDF dispatch")
                         pdf_task = asyncio.create_task(asyncio.to_thread(upload_pdf))
-                    await asyncio.gather(*tasks)
+                    boards = await asyncio.gather(*tasks)
+                    require(all(board == boards[0] for board in boards), "Client leaderboard mismatch")
+                    previous_scores = boards[0]
                     counted += args.players
                     if pdf_task is not None:
                         deck, upload_seconds = await pdf_task
@@ -190,6 +229,9 @@ async def run(args):
             await asyncio.gather(*(until(sock, lambda e: e.get("type") == "game_over") for sock in sockets))
             completed = True
     finally:
+        print(json.dumps({"observed_unexpected_socket_errors": unexpected_disconnects,
+                          "completed_answers": counted, "observed_reconnects": len(reconnect_ms),
+                          "answered_reconnects": answered_reconnects}))
         if started and not completed:
             try:
                 await api("POST", f"/end-game/{pin}", token=token)
@@ -197,9 +239,13 @@ async def run(args):
                 print("Cleanup incomplete: inspect isolated staging room.")
     require(counted == args.players * args.questions, "Total count mismatch")
     require(len(reconnect_ms) == args.reconnect_players * args.questions, "Reconnect count mismatch")
-    require(min(delivery_ms) >= -100, "Clock skew invalidates latency sample")
-    print(json.dumps({"players": args.players, "questions": args.questions, "answers_counted": counted, "question_delivery_p95_ms_estimate": round(p95(delivery_ms), 1), "http_p95_ms": round(p95(http_ms), 1), "received_messages": messages, "unexpected_disconnects": 0, "planned_reconnects": len(reconnect_ms), "reconnect_p95_ms": round(p95(reconnect_ms), 1) if reconnect_ms else None}))
-    require(p95(delivery_ms) < 1000 and p95(http_ms) < 500, "Latency threshold failed")
+    require(unexpected_disconnects == 0, "Unexpected socket closure")
+    require(len(delivery_ms) == (args.players + 2) * args.questions, "Missing delivery samples")
+    require(min(delivery_ms) >= -args.clock_error_ms, "Clock skew invalidates latency sample")
+    require(answered_reconnects == sum((i + q) % 2 == 0 for q in range(args.questions) for i in range(args.reconnect_players)), "Answered recovery count mismatch")
+    print(json.dumps({"players": args.players, "questions": args.questions, "answers_counted": counted, "question_delivery_p95_ms_estimate": round(p95(delivery_ms), 1), "http_p95_ms": round(p95(http_ms), 1), "received_messages": messages, "unexpected_disconnects": unexpected_disconnects, "clock_error_bound_ms": args.clock_error_ms, "answered_reconnects": answered_reconnects, "planned_reconnects": len(reconnect_ms), "reconnect_p95_ms": round(p95(reconnect_ms), 1) if reconnect_ms else None}))
+    require(p95(delivery_ms) + args.clock_error_ms < 1000 and p95(http_ms) < 500, "Latency threshold failed")
+    require(not reconnect_ms or p95(reconnect_ms) < 3000, "Reconnect p95 threshold failed")
     if pdf_data is not None:
         require(pdf_metrics is not None, "PDF metrics missing")
         print(json.dumps({"pdf": pdf_metrics}))
@@ -218,7 +264,10 @@ def main():
     p.add_argument("--seconds", type=int, choices=[10, 15, 30], default=10)
     p.add_argument("--isolated-test-confirmed", action="store_true", required=True)
     p.add_argument("--clocks-synchronized", action="store_true", required=True)
+    p.add_argument("--clock-error-ms", type=float, required=True, help="Externally verified upper bound on absolute clock offset in ms")
     args = p.parse_args()
+    if not math.isfinite(args.clock_error_ms) or not 0 <= args.clock_error_ms < 1000:
+        p.error('Valid measured clock error bound required')
     if args.reconnect_players > args.players:
         p.error('Reconnect count cannot exceed player count')
     try:
