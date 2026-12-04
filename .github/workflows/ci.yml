@@ -255,6 +255,30 @@ jobs:
       - name: Start production application
         run: docker compose up -d backend frontend
 
+      - name: Verify effective backend resource and restart policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          cid="$(docker compose ps -q backend)"
+          test -n "$cid"
+          docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.RestartPolicy.Name}}' "$cid" | python -c '
+          import sys
+          memory, policy = sys.stdin.read().split()
+          assert int(memory) == 1073741824, "CI backend memory limit mismatch"
+          assert policy == "unless-stopped", "Restart policy mismatch"
+          print("PASS: CI backend enforced memory configuration and restart policy", memory, policy)
+          '
+          docker compose exec -T backend python -c '
+          from pathlib import Path
+          p = Path("/sys/fs/cgroup/memory.max")
+          if not p.exists():
+              p = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+          assert p.exists(), "Cannot verify effective cgroup memory limit"
+          value = p.read_text().strip()
+          assert value.isdecimal() and int(value) == 1073741824, "Effective cgroup limit mismatch"
+          print("PASS: backend cgroup memory limit", value)
+          '
+
       - name: Verify isolated PPTX converter and backend socket
         shell: bash
         run: |
