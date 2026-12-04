@@ -125,6 +125,51 @@ def main() -> None:
         )
         assert question_count(quiz_id) == 1
 
+        # Both endpoints must reject unsafe workbooks before pipeline/DB writes.
+        from zipfile import ZipFile, ZIP_DEFLATED
+        from unittest.mock import patch
+        from app.services.excel_reader import read_excel_rows_from_bytes, MAX_BYTES
+
+        def with_member(name, value):
+            stream = BytesIO()
+            with ZipFile(BytesIO(mixed_workbook)) as source, ZipFile(stream, 'w', ZIP_DEFLATED) as target:
+                for item in source.infolist():
+                    target.writestr(item, source.read(item))
+                target.writestr(name, value)
+            return stream.getvalue()
+
+        sparse = Workbook()
+        sparse.active['A1'] = 'Question'
+        sparse.active['A503'] = 'Sparse overflow'
+        stream = BytesIO()
+        sparse.save(stream)
+        wide = Workbook()
+        wide.active['AG1'] = 'Overflow'
+        wide_stream = BytesIO()
+        wide.save(wide_stream)
+        boundary = build_workbook([[f'Question {i}', 'A', 'B', 'C', 'D', 'A', 15]
+                                   for i in range(500)])
+        assert len(read_excel_rows_from_bytes(boundary)) == 500
+        cases = [
+            (b'x' * (MAX_BYTES + 1), 413, 'import_file_size_limit'),
+            (build_workbook([['Q', 'A', 'B', 'C', 'D', 'A', 15]] * 501), 422, 'import_sheet_limit'),
+            (stream.getvalue(), 422, 'import_sheet_limit'),
+            (wide_stream.getvalue(), 422, 'import_sheet_limit'),
+            (with_member('xl/media/image1.tiff', b'not an image'), 422, 'import_embedded_content_unsupported'),
+            (with_member('extra.xml', b'<!DOCTYPE x [<!ENTITY y "test">]><x>&y;</x>'), 422, 'import_xml_unsafe'),
+            (with_member('large.bin', b'x' * (4 * 1024 * 1024 + 1)), 422, 'import_archive_limit'),
+            (b'not a workbook', 422, 'invalid_import_file'),
+        ]
+        for payload, status, detail in cases:
+            with patch.object(main_app, 'run_qbds_import_pipeline', side_effect=AssertionError('unsafe workbook reached pipeline')) as pipeline:
+                preview = asyncio.run(main_app.preview_quiz_import(
+                    quiz_id, create_upload(payload), authorization=f'Bearer {token}'))
+                assert preview['error'] == detail, preview
+                expect_http_error(status, detail, lambda: commit(quiz_id, token, payload))
+                pipeline.assert_not_called()
+            assert question_count(quiz_id) == 1
+        print('PASS — Quiz import file/archive/row/column boundaries on preview and commit.')
+
         with main_app.db_session() as db:
             db.add(main_app.ImportHistory(
                 session_id=collision_session_id,
