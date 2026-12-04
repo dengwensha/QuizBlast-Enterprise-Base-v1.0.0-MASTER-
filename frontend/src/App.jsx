@@ -22,7 +22,7 @@ import QuestionGame from "./components/game/QuestionGame";
 import PlayerLobbyStage from "./components/game/PlayerLobbyStage";
 import "./components/layout/home-screen.css";
 
-import { APP_URL } from "./services/api";
+import { API, APP_URL } from "./services/api";
 
 import { useQuizState } from "./hooks/useQuizState";
 import { useGameSession } from "./hooks/useGameSession";
@@ -274,7 +274,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
     }
     if (saved?.pin && saved?.who && saved?.instanceId && (saved.who !== 'HOST' || (user?.token && !tokenExpired(user.token)))) {
       setRoomPin(saved.pin);
-      connectWebsocket(saved.pin,saved.who,saved.who==='HOST'?user.token:undefined,saved.instanceId);
+      connectWebsocket(saved.pin,saved.who,(saved.who==='HOST'||saved.who==='DISPLAY')?user?.token:undefined,saved.instanceId);
     } else {
       setRestoringSession(false);
     }
@@ -336,7 +336,15 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
       activeHistoryRef.current = true;
     }
     connectWebsocket(roomPin,name);
-  }; const connectDisplay=()=>{if(!roomPin.trim())return alert('PIN gir'); connectWebsocket(roomPin,'DISPLAY');};
+  }; const connectDisplay=(key)=>{if(!roomPin.trim())return alert('PIN gir'); connectWebsocket(roomPin,'DISPLAY',key ? undefined : user?.token,undefined,undefined,key);};
+  const showDisplayKey=async()=>{
+    try {
+      const response=await fetch(`${API}/host/rooms/${roomPin}/display-key`,{headers:{Authorization:`Bearer ${user.token}`},cache:'no-store'});
+      if(!response.ok) throw new Error('display_key_failed');
+      const data=await response.json();
+      window.prompt('Display anahtarı — yalnızca projektör operatörüyle paylaşın.',data.display_key);
+    } catch { alert('Display anahtarı alınamadı.'); }
+  };
   const startGame = async () => {
     playTone(700, 100, 'triangle');
 
@@ -460,7 +468,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
       </div>
     </main>
   );
-  if(mode==='events') return <EventStudio key={user.email} user={user} initialLiveEvent={returnEvent} onBack={()=>{setReturnEvent(null);navigateMode(null);}} onOpenHost={(session, eventId)=>{setReturnEvent(eventId || null);navigateMode('host');returnToRoom(session);}} onOpenDisplay={session=>{navigateMode('display');setRoomPin(session.pin);connectWebsocket(session.pin,'DISPLAY',undefined,session.instance_id);}} />;
+  if(mode==='events') return <EventStudio key={user.email} user={user} initialLiveEvent={returnEvent} onBack={()=>{setReturnEvent(null);navigateMode(null);}} onOpenHost={(session, eventId)=>{setReturnEvent(eventId || null);navigateMode('host');returnToRoom(session);}} onOpenDisplay={session=>{navigateMode('display');setRoomPin(session.pin);connectWebsocket(session.pin,'DISPLAY',user.token,session.instance_id);}} />;
   if(mode==='content') return <ContentLibrary onBack={()=>navigateMode(null)} onPlay={playPublishedSet} onCopy={copyPublishedSet} />;
   if(mode==='admin') return <AdminView styles={styles} admin={admin} {...{quizzes,selectedQuizId,setSelectedQuizId,selectedQuestions,importExcel,commitImport,importPreview,importing,importSummary,setMode:navigateMode}} />;
   if(restoringSession && !joined && hasActiveSession()) return <div style={styles.splash}><div style={styles.center}><h2>Odaya yeniden bağlanılıyor...</h2><button onClick={leaveGame} style={styles.mainButton}>Oyundan Çık</button></div></div>;
@@ -468,7 +476,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   if(mode==='host'&&!joined) return <HostSetup {...{quizzes,selectedQuizId,setSelectedQuizId,loadSelectedQuestions,finalLimit,setFinalLimit,createRoom,selectedQuestions,setMode:navigateMode,styles,hostRooms,hostRoomsError,returnToRoom}} />;
   if(mode==='player'&&!joined) return <JoinScreen {...{roomPin,setRoomPin,name,setName,joinRoom,setMode:navigateMode}}styles={styles} />;
   if(programRoom && !joined) return <p role="status">Quiz Display bağlanıyor…</p>;
-  if(mode==='display'&&!joined) return <DisplayConnect {...{roomPin,setRoomPin,connectDisplay,setMode:navigateMode}} styles={styles}/>;
+  if(mode==='display'&&!joined) return <DisplayConnect ownerSignedIn={Boolean(user?.token)} {...{roomPin,setRoomPin,connectDisplay,setMode:navigateMode}} styles={styles}/>;
 
 return (
   <div className={`qb-game-shell${mode === "display" ? " qb-display-shell" : mode === "host" ? " qb-host-shell" : ""}`} style={styles.app}>
@@ -481,6 +489,10 @@ return (
 
       {roomPin && (mode === "host" || mode === "display") && (
         <JoinQrPopup roomPin={roomPin} joinUrl={`${APP_URL}?pin=${roomPin}`} players={visiblePlayers} />
+      )}
+
+      {mode === "host" && joined && (
+        <button onClick={showDisplayKey} style={styles.hostButton}>Display Anahtarı</button>
       )}
 
       {mode === "host" && !question && !gameOver && (

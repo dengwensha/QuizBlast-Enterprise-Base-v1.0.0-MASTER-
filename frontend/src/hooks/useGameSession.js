@@ -124,7 +124,7 @@ export function useGameSession({
     resetGame();
   };
 
-  const connectWebsocket = (pin, who, hostToken, expectedInstanceId, programDisplayKey) => {
+  const connectWebsocket = (pin, who, hostToken, expectedInstanceId, programDisplayKey, roomDisplayKey) => {
     closeSocket();
     const connection = { pin, who, hostToken, expectedInstanceId, instanceId: null, attempt: 0 };
     connectionRef.current = connection;
@@ -171,14 +171,14 @@ export function useGameSession({
     let displayProtocol;
     if (who === "DISPLAY") {
       if (programDisplayKey) displayProtocol = ["quizblast-program", programDisplayKey];
+      else if (hostToken) displayProtocol = ["quizblast-display-owner", hostToken];
       else {
         const key = `quizblast_display_${connection.instanceId}`;
-        let secret = sessionStorage.getItem(key);
-        if (!secret) {
-          secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
+        const secret = roomDisplayKey || sessionStorage.getItem(key);
+        if (secret) {
           sessionStorage.setItem(key, secret);
+          displayProtocol = ["quizblast-display", secret];
         }
-        displayProtocol = ["quizblast-display", secret];
       }
     }
     const ws = new WebSocket(
@@ -217,6 +217,7 @@ export function useGameSession({
         alert(
           data.reason === "invalid_name" ? "Oyuncu adı 1–24 karakter olmalı; görünmez veya kontrol karakterleri ve ayrılmış adlar kullanılamaz."
             : data.reason === "room_full" ? "Oda kapasitesi doldu. Etkinlik yöneticisine danış."
+            : data.reason === "display_unauthorized" ? "Display yetkisi geçersiz. Host tarafından verilen Display anahtarı gerekli."
             : data.reason === "display_in_use" ? "Bu odada zaten bir Display bağlı."
             : data.reason === "duplicate_name"
             ? "Bu isim zaten odada. Farklı bir isim gir."

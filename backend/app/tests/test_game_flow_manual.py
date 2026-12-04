@@ -79,6 +79,28 @@ async def run_game_flow():
     with urlopen(BASE_URL + f'/room-instance/{pin}', timeout=5) as response:
         instance = json.load(response)['instance_id']
 
+    status, _ = await asyncio.to_thread(get, f'/host/rooms/{pin}/display-key')
+    assert status == 401
+    status, issued = await asyncio.to_thread(get, f'/host/rooms/{pin}/display-key', token)
+    assert status == 200 and len(issued['display_key']) == 64
+    display_key = issued['display_key']
+    other_email = f'other-{uuid.uuid4().hex}@example.com'
+    status, _ = await asyncio.to_thread(post, '/auth/register',
+        {'email': other_email, 'password': 'integration-password'})
+    assert status == 200
+    status, other = await asyncio.to_thread(post, '/auth/login',
+        {'email': other_email, 'password': 'integration-password'})
+    assert status == 200
+    status, _ = await asyncio.to_thread(get, f'/host/rooms/{pin}/display-key', other['access_token'])
+    assert status == 403
+    for protocols in (None, ['quizblast-display', '0'*64],
+                      ['quizblast-display-owner', other['access_token']],
+                      ['quizblast-display-owner', 'invalid-token']):
+        async with connect(f'{WS_URL}/ws/{pin}/DISPLAY?instance={instance}',
+                           subprotocols=protocols) as denied:
+            event = json.loads(await asyncio.wait_for(denied.recv(), timeout=5))
+            assert event == {'type': 'join_error', 'reason': 'display_unauthorized'}
+
     async with connect(f'{WS_URL}/ws/{pin}/HOST?instance=wrong',
                        subprotocols=['quizblast-host', token]) as denied:
         event = json.loads(await asyncio.wait_for(denied.recv(), timeout=5))
@@ -99,7 +121,9 @@ async def run_game_flow():
     ) as host:
         assert host.subprotocol == 'quizblast-host'
         async with connect(f'{WS_URL}/ws/{pin}/Ada?instance={instance}') as player:
-            async with connect(f'{WS_URL}/ws/{pin}/DISPLAY?instance={instance}') as display:
+            async with connect(f'{WS_URL}/ws/{pin}/DISPLAY?instance={instance}', subprotocols=['quizblast-display', display_key]) as display:
+                async with connect(f'{WS_URL}/ws/{pin}/DISPLAY?instance={instance}', subprotocols=['quizblast-display', '0'*64]) as attacker:
+                    assert json.loads(await asyncio.wait_for(attacker.recv(), timeout=5)) == {'type':'join_error','reason':'display_unauthorized'}
                 status, started = await asyncio.to_thread(post, f'/start-game/{pin}', None, token)
                 assert status == 200 and started['status'] == 'started'
 

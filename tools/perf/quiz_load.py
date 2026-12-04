@@ -115,7 +115,7 @@ async def run(args):
             async def open_socket(name, protocols=None):
                 return await stack.enter_async_context(connect(f"{wsbase}/ws/{pin}/{name}?instance={instance}", subprotocols=protocols, open_timeout=30, max_queue=128))
             host = await open_socket("HOST", ["quizblast-host", token])
-            display = await open_socket("DISPLAY")
+            display = await open_socket("DISPLAY", ["quizblast-display-owner", token])
             # Drain all connections continuously during lobby fan-out.
             async def join(name):
                 socket = await open_socket(name)
