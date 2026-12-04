@@ -269,5 +269,51 @@ class PendingAnswerTests(unittest.TestCase):
             self.assertNotIn(pin, m.pending_answers)
 
 
+
+class RoomCapacityTests(unittest.TestCase):
+    def test_durable_capacity_concurrent_boundary_and_token_rejoin(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from unittest.mock import patch
+        from app import main as m
+
+        pin = str(100000 + uuid.uuid4().int % 900000)
+        instance = uuid.uuid4().hex
+        token, digest = new_player_token()
+        with m.db_session() as db:
+            self.assertIsNone(db.get(GameRoom, pin))
+            db.add(GameRoom(pin=pin, quiz_id=7, host_email='capacity@example.com',
+                            identity=RoomIdentity(instance_id=instance),
+                            players=[GamePlayer(name=f'Player{i}', token_hash=digest)
+                                     for i in range(119)]))
+            db.commit()
+        try:
+            barrier = Barrier(2)
+            def join(name):
+                barrier.wait(timeout=5)
+                return m.admit_quiz_player(pin, name, None, instance)
+            with patch.object(m, 'QUIZ_ROOM_MAX_PLAYERS', 120):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(pool.map(join, ['NewA', 'NewB']))
+                self.assertEqual(sum(result[3] is None for result in results), 1)
+                self.assertEqual(sum(result[3] == 'room_full' for result in results), 1)
+                self.assertEqual(m.admit_quiz_player(pin, 'Overflow', None, instance)[3], 'room_full')
+                self.assertEqual(m.admit_quiz_player(pin, 'player0', token, instance),
+                                 ('Player0', None, True, None))
+                self.assertEqual(m.admit_quiz_player(pin, 'Player0', 'wrong', instance)[3],
+                                 'player_unauthorized')
+                self.assertEqual(m.admit_quiz_player(pin, 'Other', None, 'wrong')[3],
+                                 'room_instance_mismatch')
+                with m.db_session() as db:
+                    self.assertEqual(len(db.get(GameRoom, pin).players), 120)
+            with patch.object(m, 'QUIZ_ROOM_MAX_PLAYERS', 1):
+                self.assertEqual(m.admit_quiz_player(pin, 'Player0', token, instance)[3], None)
+                self.assertEqual(m.admit_quiz_player(pin, 'Another', None, instance)[3], 'room_full')
+        finally:
+            with m.db_session() as db:
+                db.delete(db.get(GameRoom, pin))
+                db.commit()
+
+
 if __name__ == '__main__':
     unittest.main()
