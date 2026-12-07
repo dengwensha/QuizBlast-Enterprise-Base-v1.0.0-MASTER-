@@ -1,11 +1,22 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "./stage-viewport.css";
 
-export default function StageViewport({ enabled, header, children, fillContent = false }) {
+export default function StageViewport({ enabled, header, children, fillContent = false, preferenceScope }) {
   const rootRef = useRef(null);
   const viewportRef = useRef(null);
   const contentRef = useRef(null);
-  const [fit, setFit] = useState(false);
+  // View preferences are tab-local, never part of the game session or credentials.
+  const preferenceKey = preferenceScope ? `quizblast_stage_fit:${preferenceScope}` : null;
+  const [fit, setFit] = useState(() => {
+    try { return preferenceKey ? sessionStorage.getItem(preferenceKey) === '1' : false; }
+    catch { return false; }
+  });
+  const toggleFit = () => {
+    const next = !fit;
+    setFit(next);
+    try { if (preferenceKey) sessionStorage.setItem(preferenceKey, next ? '1' : '0'); }
+    catch { /* View controls remain usable when storage is blocked. */ }
+  };
   const [fullscreen, setFullscreen] = useState(false);
   const [error, setError] = useState("");
   const [metrics, setMetrics] = useState({ width: 0, naturalWidth: 0, height: 0, scale: 1 });
@@ -83,7 +94,7 @@ export default function StageViewport({ enabled, header, children, fillContent =
   return (
     <div ref={rootRef} className={`qb-stage${fit ? " qb-stage--fit" : ""}${fillContent ? " qb-stage--fill-content" : ""}`}>
       <div className="qb-stage__toolbar" role="group" aria-label="Ekran görünümü">
-        <button type="button" aria-pressed={fit} onClick={() => setFit(current => !current)}>
+        <button type="button" aria-pressed={fit} onClick={toggleFit}>
           {fit ? "Normal görünüm" : "Ekrana sığdır"}
         </button>
         <button type="button" aria-pressed={fullscreen} disabled={!fullscreenSupported}

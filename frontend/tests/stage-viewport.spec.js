@@ -144,3 +144,21 @@ test("UI-LIVE-01B Player has no stage view controls", async ({ browser }) => {
     expect(app.commands).toEqual([]);
   } finally { await app.context.close(); }
 });
+
+
+test("R03-C03 standalone Display fit preference survives reload without changing other roles", async ({ browser }) => {
+  const app = await stage(browser, "DISPLAY", { width: 1366, height: 768 });
+  try {
+    await app.page.getByRole("button", { name: "Ekrana sığdır", exact: true }).click();
+    await expectFitted(app.page);
+    await app.page.reload();
+    await expect(app.page.getByRole("button", { name: "Normal görünüm" })).toHaveAttribute("aria-pressed", "true");
+    await expectFitted(app.page);
+    await expect(app.page.getByRole("button", { name: "Tam ekran", exact: true })).toBeVisible();
+    await app.page.getByRole("button", { name: "Normal görünüm" }).click();
+    await app.page.reload();
+    await expect(app.page.getByRole("button", { name: "Ekrana sığdır", exact: true })).toHaveAttribute("aria-pressed", "false");
+    expect(app.commands).toEqual([]);
+    expect(app.errors).toEqual([]);
+  } finally { await app.context.close(); }
+});

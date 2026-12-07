@@ -70,7 +70,7 @@ export function EventLiveDisplay({ displayKey, renderQuiz }) {
   }, [displayKey]);
   // Keep the same viewport mounted across program and quiz projections.
   const presentation = !error && !live?.quiz_display && live?.view === 'step' && live.steps[live.cursor]?.kind === 'presentation' && Boolean(live.page_count);
-  return <StageViewport enabled fillContent={presentation}>{!error && live?.quiz_display ? renderQuiz(live.quiz_display) : <main className={`qb-events qb-live qb-live--display${presentation ? ' qb-live--presentation' : ''}`}>
+  return <StageViewport enabled fillContent={presentation} preferenceScope="event-display">{!error && live?.quiz_display ? renderQuiz(live.quiz_display) : <main className={`qb-events qb-live qb-live--display${presentation ? ' qb-live--presentation' : ''}`}>
     <header className="qb-live__header"><div><p className="qb-live__eyebrow">Etkinlik Programı</p><h1>{live?.title || 'Canlı Etkinlik'}</h1></div><span className="qb-live__display-brand">QuizBlast · LIVE DISPLAY</span></header>
     {error ? <p role="alert">Program bağlantısı kurulamadı. Yeniden deneniyor.</p>
       : live ? <Program live={live} displayKey={displayKey} display /> : <p role="status">Program yükleniyor…</p>}

@@ -549,7 +549,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
 
 return (
   <div className={`qb-game-shell${mode === "display" ? " qb-display-shell" : mode === "host" ? " qb-host-shell" : ""}`} style={programRoom ? { ...styles.app, minHeight: 0 } : styles.app}>
-  <StageViewport enabled={!programRoom && (mode === "host" || mode === "display")} header={
+  <StageViewport enabled={!programRoom && (mode === "host" || mode === "display")} preferenceScope={mode === "display" ? "quiz-display" : undefined} header={
     <div className="qb-stage__game-header" style={styles.topbar}>
       <h1>{mode === "display" ? "📺 QuizBlast Display" : "QuizBlast 🚀"}</h1>
       <h2>PIN: {roomPin}</h2>

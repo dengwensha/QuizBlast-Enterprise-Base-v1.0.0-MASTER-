@@ -155,6 +155,8 @@ test('EVENT-06 program Display follows slides, quiz and closing on one URL', asy
   await controls.getByRole('button', { name: 'Tam ekrandan çık' }).click();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Oyuncular Bekleniyor...' })).toBeVisible();
+  await expect(controls.getByRole('button', { name: 'Normal görünüm' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(controls.getByRole('button', { name: 'Tam ekran', exact: true })).toBeVisible();
   expect(quizConnections).toBe(3);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('quizblast_active_session')))).toEqual(original);
   expect(await page.evaluate(() => sessionStorage.getItem('quizblast_active_session'))).toBeNull();
@@ -198,7 +200,13 @@ for (const [width, height] of [[1920, 1080], [1280, 720], [390, 844]]) {
     await expect(page.getByText('Slayt 2 / 2')).toBeVisible();
     await expect.poll(() => image.evaluate(node => node.naturalWidth)).toBe(900);
     await expectContained();
+    await page.reload();
+    await expect(page.getByText('Slayt 2 / 2')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Normal görünüm' })).toHaveAttribute('aria-pressed', 'true');
+    await expectContained();
     await page.getByRole('button', { name: 'Normal görünüm' }).click();
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Ekrana sığdır', exact: true })).toHaveAttribute('aria-pressed', 'false');
     await expectContained();
   });
 }
