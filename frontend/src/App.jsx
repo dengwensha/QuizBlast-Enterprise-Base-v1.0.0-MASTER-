@@ -59,6 +59,14 @@ export default function App() {
   return displayKey ? <EventLiveDisplay displayKey={displayKey} renderQuiz={room => <QuizBlastApp key={room.instance_id} programRoom={room} programDisplayKey={displayKey} />} /> : <QuizBlastApp />;
 }
 
+// An explicit invitation targets a player room, not a previously saved role or PIN.
+function readInvitationCompatibleSession() {
+  const pin = new URLSearchParams(window.location.search).get('pin');
+  const saved = JSON.parse(sessionStorage.getItem('quizblast_active_session') || localStorage.getItem('quizblast_active_session'));
+  if (pin && (String(saved?.pin) !== pin || !saved?.who || ['HOST', 'DISPLAY'].includes(saved.who))) return null;
+  return saved;
+}
+
 function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   const [returnEvent, setReturnEvent] = useState(null);
   const {
@@ -79,19 +87,20 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   const [mode,setMode]=useState(() => {
     if (programRoom) return 'display';
     try {
-      const saved=JSON.parse(sessionStorage.getItem('quizblast_active_session') || localStorage.getItem('quizblast_active_session'));
+      const saved=readInvitationCompatibleSession();
       if (saved?.instanceId) return saved.who==='HOST'?'host':saved.who==='DISPLAY'?'display':saved.who?'player':null;
       // Restore both the event list and its live subpage. EventStudio separately
       // validates the saved live event against the signed-in account.
+      if (new URLSearchParams(window.location.search).get('pin')) return 'player';
       if (user && window.history.state?.quizblastMode === 'events') return 'events';
       // QR room links open Player join directly without an account; Host/Admin still require authentication.
       return new URLSearchParams(window.location.search).get('pin') ? 'player' : null;
-    } catch { return null; }
+    } catch { return new URLSearchParams(window.location.search).get('pin') ? 'player' : null; }
   });
   const [restoringSession, setRestoringSession] = useState(() => {
     if (programRoom) return false;
     try {
-      const saved = JSON.parse(sessionStorage.getItem('quizblast_active_session') || localStorage.getItem('quizblast_active_session'));
+      const saved = readInvitationCompatibleSession();
       return Boolean(saved?.pin && saved?.who && saved?.instanceId);
     } catch { return false; }
   });
@@ -102,7 +111,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   const pendingPlayerJoinRef = useRef(false);
   const hasActiveSession = () => {
     try {
-      const saved = JSON.parse(sessionStorage.getItem('quizblast_active_session') || localStorage.getItem('quizblast_active_session'));
+      const saved = readInvitationCompatibleSession();
       return Boolean(saved?.pin && saved?.who && saved?.instanceId);
     } catch { return false; }
   };
@@ -264,7 +273,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
       return;
     }
     let saved;
-    try { saved=JSON.parse(sessionStorage.getItem('quizblast_active_session') || localStorage.getItem('quizblast_active_session')); }
+    try { saved=readInvitationCompatibleSession(); }
     catch { setRestoringSession(false); return; }
     if (saved?.pin && saved?.who && !saved?.instanceId) {
       sessionStorage.removeItem('quizblast_active_session');
@@ -329,6 +338,12 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   };
   const joinRoom=()=>{if(!roomPin.trim())return alert('PIN gir'); if(!name.trim())return alert('İsim gir');
     if (['host', 'display'].includes(name.trim().toLowerCase())) return alert('Bu isim ekran rolüne ayrılmış. Başka bir oyuncu adı girin.');
+    // Keep an explicitly edited invitation PIN consistent with subsequent reloads.
+    const invitation = new URL(window.location.href);
+    if (invitation.searchParams.has('pin')) {
+      invitation.searchParams.set('pin', roomPin.trim());
+      window.history.replaceState(window.history.state, '', invitation);
+    }
     // Guard the asynchronous handshake before the server sends its first players event.
     pendingPlayerJoinRef.current = true;
     if (!window.history.state?.quizblastActiveSession) {

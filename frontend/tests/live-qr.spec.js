@@ -189,3 +189,45 @@ for (const who of ["HOST", "DISPLAY"]) {
     });
   }
 }
+
+
+// A new invitation must not reconnect to the previous event quiz or restore a privileged role.
+for (const saved of [
+  { pin: "111111", who: "Ada", instanceId: "a".repeat(32) },
+  { pin: "222222", who: "HOST", instanceId: "a".repeat(32) },
+  { pin: "222222", who: "DISPLAY", instanceId: "a".repeat(32) },
+]) {
+  test(`R03-A02 invitation overrides ${saved.who} session ${saved.pin}`, async ({ page }) => {
+    await page.addInitScript(saved => {
+      localStorage.setItem("quizblast_active_session", JSON.stringify(saved));
+    }, saved);
+    const requests = [];
+    await page.route("**/api/room-instance/**", route => {
+      requests.push(route.request().url());
+      return route.fulfill({ json: { instance_id: "b".repeat(32) } });
+    });
+    await page.goto("http://localhost:5173/?pin=222222");
+    await expect(page.getByRole("heading", { name: "Join Game" })).toBeVisible();
+    await expect(page.getByLabel("Game PIN")).toHaveValue("222222");
+    await page.reload();
+    await expect(page.getByLabel("Game PIN")).toHaveValue("222222");
+    expect(requests).toEqual([]);
+  });
+}
+test("R03-A02 same player invitation restores session", async ({ page }) => {
+  const pin = "222222", instanceId = "b".repeat(32);
+  await page.addInitScript(({ pin, instanceId }) => {
+    localStorage.setItem("quizblast_active_session", JSON.stringify({ pin, instanceId, who: "Ada" }));
+  }, { pin, instanceId });
+  await page.route("**/api/room-instance/**", route => route.fulfill({ json: { instance_id: instanceId } }));
+  const sockets = [];
+  await page.routeWebSocket("**/ws/**", ws => {
+    sockets.push(ws.url());
+    ws.send(JSON.stringify({ type: "players", players: ["Ada"] }));
+  });
+  await page.goto("http://localhost:5173/?pin=" + pin);
+  await expect.poll(() => sockets.length).toBe(1);
+  expect(sockets[0]).toContain("/ws/222222/Ada");
+  await page.reload();
+  await expect.poll(() => sockets.length).toBe(2);
+});
