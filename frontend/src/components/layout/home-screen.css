@@ -123,3 +123,16 @@
 @media(max-width:1000px){.qb-home .qb-home__grid--modules .qb-home__action{grid-column:span 6}.qb-home .qb-home__grid--modules .qb-home__action:nth-child(-n+3){grid-column:span 4}}
 @media(max-width:760px){.qb-home .qb-home__grid--modules{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.qb-home .qb-home__grid--modules .qb-home__action{grid-column:span 1}.qb-home .qb-home__grid--modules .qb-home__action:nth-child(-n+3){grid-column:1/-1;min-height:124px;flex-direction:row;align-items:center;padding:18px 58px 18px 18px}}
 @media(max-width:480px){.qb-home .qb-home__grid--modules{grid-template-columns:minmax(0,1fr)}.qb-home .qb-home__grid--modules .qb-home__action{min-height:80px}.qb-home .qb-home__grid--modules .qb-home__action:nth-child(-n+3){min-height:108px;font-size:18px}.qb-home .qb-home__grid--modules .qb-home__action:nth-child(-n+3) .qb-home__icon{flex-basis:52px;width:52px;height:52px}.qb-home .qb-home__grid--modules .qb-home__action:nth-child(-n+3) .qb-home__icon svg{width:34px;height:34px}}
+
+/* UI-FID-01D: home layout acceptance refinements and factual feature strip. */
+.qb-home .qb-home__shell{min-width:0}
+.qb-home .qb-home__profile{max-width:100%}
+.qb-home .qb-home__account{max-width:100%;overflow-wrap:anywhere}
+.qb-home .qb-home__hero-actions{min-width:0}
+.qb-home .qb-home__benefits{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:24px;padding:20px;background:var(--qb-surface);border:1px solid var(--qb-card-outline);border-radius:20px;box-shadow:var(--qb-card-shadow)}
+.qb-home .qb-home__benefits>div{min-width:0;padding-inline-start:12px;border-inline-start:3px solid var(--qb-primary-400);overflow-wrap:anywhere}
+.qb-home .qb-home__benefits strong,.qb-home .qb-home__benefits span{display:block}
+.qb-home .qb-home__benefits strong{font-size:15px;color:var(--qb-navy-900)}
+.qb-home .qb-home__benefits span{font-size:13px;color:var(--qb-text-secondary);margin-top:4px}
+@media(max-width:760px){.qb-home .qb-home__benefits{grid-template-columns:repeat(2,minmax(0,1fr));padding:16px;gap:16px}.qb-home .qb-home__header .qb-home__identity{flex-shrink:1}}
+@media(max-width:480px){.qb-home .qb-home__header .qb-home__profile{flex-wrap:wrap}.qb-home .qb-home__top-nav{width:100%;justify-content:flex-start}.qb-home .qb-home__benefits{grid-template-columns:minmax(0,1fr)}}
