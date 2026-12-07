@@ -451,13 +451,56 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
         </header>
         <section className="qb-home__hero" aria-labelledby="qb-home-hero-title">
           <div className="qb-home__hero-copy">
-            <p className="qb-home__eyebrow">QUIZBLAST ENTERPRISE</p>
-            <h2 id="qb-home-hero-title">Bilgiyi eğlenceye,<br />etkinliği deneyime dönüştür.</h2>
+            <p className="qb-home__eyebrow">ETKİLEŞİMLİ ETKİNLİK PLATFORMU</p>
+            <h2 id="qb-home-hero-title">QuizBlast <span>Enterprise</span></h2>
+            <p className="qb-home__hero-tagline">Bilgiyi eğlenceye, etkinliği deneyime dönüştür.</p>
             <p className="qb-home__subtitle">Yarışmalar, canlı anketler ve etkileşimli etkinlikler tek platformda.</p>
+            <div className="qb-home__hero-actions">
+              <button type="button" className="qb-home__cta qb-home__cta--primary" onClick={()=>{navigateMode('host');loadQuizzes();}}>Hemen Başlat <span aria-hidden="true">→</span></button>
+              <button type="button" className="qb-home__cta" onClick={()=>navigateMode('events')}>Etkinlik Oluştur</button>
+            </div>
           </div>
           <div className="qb-home__hero-art" aria-hidden="true">
-            <div className="qb-home__art-card"><span>?</span><div className="qb-home__art-options"><i/><i/><i/><i/></div></div>
-            <span className="qb-home__art-spark">✦</span>
+            <svg className="qb-home__device-art" viewBox="0 0 560 350" fill="none" focusable="false" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="qb-device-frame" x1="70" y1="30" x2="470" y2="300" gradientUnits="userSpaceOnUse"><stop stopColor="#34598f"/><stop offset="1" stopColor="#0f234a"/></linearGradient>
+                <linearGradient id="qb-device-screen" x1="100" y1="70" x2="450" y2="270" gradientUnits="userSpaceOnUse"><stop stopColor="#fff"/><stop offset="1" stopColor="#e4efff"/></linearGradient>
+              </defs>
+              <circle cx="336" cy="170" r="156" fill="#60a5fa" opacity=".17"/>
+              <circle cx="336" cy="170" r="125" stroke="#fff" strokeWidth="2" opacity=".8"/>
+              <path d="M25 95l7-17 7 17 17 7-17 7-7 17-7-17-17-7 17-7Z" fill="#2563eb"/>
+              <path d="M495 40l5-12 5 12 12 5-12 5-5 12-5-12-12-5 12-5Z" fill="#fff"/>
+              <ellipse cx="286" cy="313" rx="245" ry="16" fill="#153c79" opacity=".15"/>
+              <g transform="rotate(-5 259 160)">
+                <rect x="43" y="28" width="425" height="258" rx="19" fill="url(#qb-device-frame)"/>
+                <rect x="55" y="40" width="401" height="234" rx="10" fill="url(#qb-device-screen)"/>
+                <rect x="55" y="40" width="401" height="39" rx="10" fill="#2563eb"/>
+                <text x="75" y="65" fill="#fff" fontSize="16" fontWeight="800">QuizBlast</text>
+                <rect x="343" y="52" width="92" height="17" rx="8.5" fill="#fff" opacity=".23"/>
+                <rect x="80" y="92" width="350" height="75" rx="13" fill="#fff" stroke="#c8dcfa"/>
+                <text x="255" y="115" fill="#173575" fontSize="11" textAnchor="middle" fontWeight="700">YARIŞMA EKRANI</text>
+                <text x="255" y="150" fill="#2563eb" fontSize="32" textAnchor="middle" fontWeight="800">?</text>
+                <rect x="80" y="180" width="170" height="32" rx="8" fill="#3478f6"/>
+                <rect x="260" y="180" width="170" height="32" rx="8" fill="#805ad5"/>
+                <rect x="80" y="222" width="170" height="32" rx="8" fill="#f59e42"/>
+                <rect x="260" y="222" width="170" height="32" rx="8" fill="#2fa36b"/>
+                <g fontSize="16" fontWeight="800" textAnchor="middle"><text x="165" y="202" fill="#071e3d">A</text><text x="345" y="202" fill="#fff">B</text><text x="165" y="244" fill="#102a43">C</text><text x="345" y="244" fill="#102a43">D</text></g>
+                <path d="M19 286h474l-16 14H35Z" fill="#91a7c5"/>
+                <path d="M212 286h88l-7 5h-74Z" fill="#d9e3f0"/>
+              </g>
+              <g transform="rotate(7 450 217)">
+                <rect x="392" y="104" width="123" height="226" rx="23" fill="#102a54"/>
+                <rect x="400" y="112" width="107" height="210" rx="16" fill="#f4f8ff"/>
+                <rect x="432" y="119" width="43" height="7" rx="3.5" fill="#102a54"/>
+                <text x="453" y="148" fill="#173575" fontSize="13" fontWeight="800" textAnchor="middle">QuizBlast</text>
+                <rect x="410" y="161" width="87" height="48" rx="9" fill="#fff" stroke="#d2e5fb"/>
+                <text x="453" y="194" fill="#2563eb" fontSize="25" fontWeight="800" textAnchor="middle">?</text>
+                <rect x="410" y="219" width="87" height="17" rx="5" fill="#3478f6"/>
+                <rect x="410" y="241" width="87" height="17" rx="5" fill="#805ad5"/>
+                <rect x="410" y="263" width="87" height="17" rx="5" fill="#f59e42"/>
+                <rect x="410" y="285" width="87" height="17" rx="5" fill="#2fa36b"/>
+              </g>
+            </svg>
           </div>
         </section>
         <h2 className="qb-home__section-title">Çalışma alanın</h2>
