@@ -182,6 +182,81 @@ class GameRecoveryTests(unittest.TestCase):
             self.assertEqual(first.host_email, 'h@example.com')
             self.assertEqual(first.expires_at.replace(tzinfo=timezone.utc), now+timedelta(days=15))
 
+    def test_quiz_report_api_owner_expiry_and_pagination(self):
+        from datetime import datetime, timezone, timedelta
+        from fastapi import FastAPI, HTTPException
+        from fastapi.testclient import TestClient
+        from sqlalchemy import Column, Integer, String
+        from sqlalchemy.orm import declarative_base, sessionmaker
+        from sqlalchemy.pool import StaticPool
+        from app.routes.quiz_reports import create_quiz_reports_router
+        from app.services.quiz_report_store import register_quiz_report_model
+        Base = declarative_base()
+
+        class User(Base):
+            __tablename__ = 'users'
+            id = Column(Integer, primary_key=True)
+            email = Column(String, nullable=False)
+
+        Report = register_quiz_report_model(Base)
+        engine = create_engine('sqlite://', connect_args={'check_same_thread': False},
+                               poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        factory = sessionmaker(bind=engine)
+        now = datetime.now(timezone.utc)
+        with factory() as db:
+            db.add_all([User(email='owner@example.com'), User(email='other@example.com')])
+            for ident, owner, expired, age in (
+                ('a'*32, 'owner@example.com', False, 1),
+                ('b'*32, 'owner@example.com', False, 2),
+                ('c'*32, 'other@example.com', False, 1),
+                ('d'*32, 'owner@example.com', True, 16),
+            ):
+                db.add(Report(id=ident, instance_id='e'*32, pin='123456',
+                              host_email=owner, quiz_id=7, quiz_title='Test',
+                              completed_at=now-timedelta(days=age),
+                              expires_at=now+timedelta(days=-1 if expired else 1),
+                              ranking=[{'name':'Ada','score':250}]))
+            db.commit()
+
+        def authenticate(header):
+            if header not in ('Bearer owner', 'Bearer other', 'Bearer deleted'):
+                raise HTTPException(401, detail='invalid_authentication_credentials')
+            return header.split()[1] + '@example.com'
+
+        app = FastAPI()
+        app.include_router(create_quiz_reports_router(factory, User, Report, authenticate))
+        owner = {'Authorization':'Bearer owner'}
+        other = {'Authorization':'Bearer other'}
+        path = '/host/quiz-reports'
+        with TestClient(app) as client:
+            self.assertEqual(client.get(path).status_code, 401)
+            self.assertEqual(client.get(path, headers={'Authorization':'Bearer deleted'}).status_code, 401)
+            first = client.get(path+'?limit=1', headers=owner)
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.headers['Cache-Control'], 'no-store')
+            self.assertEqual([x['id'] for x in first.json()['items']], ['a'*32])
+            self.assertEqual(first.json()['next_offset'], 1)
+            self.assertNotIn('ranking', first.json()['items'][0])
+            self.assertNotIn('host_email', first.json()['items'][0])
+            second = client.get(path+'?limit=1&offset=1', headers=owner).json()
+            self.assertEqual([x['id'] for x in second['items']], ['b'*32])
+            self.assertIsNone(second['next_offset'])
+            self.assertEqual(client.get(path+'?instance_id='+'f'*32, headers=owner).json()['items'], [])
+            self.assertEqual(client.get(path+'?limit=101', headers=owner).status_code, 422)
+            detail = client.get(path+'/'+'a'*32, headers=owner)
+            self.assertEqual(detail.status_code, 200)
+            self.assertEqual(detail.headers['Cache-Control'], 'no-store')
+            self.assertEqual(detail.json()['ranking'], [{'name':'Ada','score':250}])
+            self.assertEqual(detail.json()['participant_count'], 1)
+            for ident in ('c'*32, 'd'*32, 'f'*32):
+                response = client.get(path+'/'+ident, headers=owner)
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json()['detail'], 'quiz_report_not_found')
+            self.assertEqual(client.get(path+'/'+'a'*32, headers=other).status_code, 404)
+            self.assertEqual(client.get(path+'/'+'a'*32).status_code, 401)
+            self.assertEqual(client.post(path+'/'+'a'*32, headers=owner).status_code, 405)
+
     def test_transition_restores_score_and_answer_in_new_session(self):
         engine = create_engine('sqlite://')
         RecoveryBase.metadata.create_all(engine)

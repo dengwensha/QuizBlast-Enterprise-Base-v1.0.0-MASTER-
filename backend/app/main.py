@@ -18,6 +18,7 @@ from app.routes.polls import create_polls_router
 from app.routes.poll_excel import create_poll_excel_router
 from app.routes.poll_join import create_poll_join_router
 from app.routes.poll_results import create_poll_results_router
+from app.routes.quiz_reports import create_quiz_reports_router
 from app.services.poll_store import register_poll_models
 from app.services.poll_schema import ensure_poll_display_digest
 from app.services.poll_import_store import register_poll_import_model
@@ -234,6 +235,11 @@ app.add_middleware(
 room_builder = RoomBuilder(Quiz, Question, PublishedQuizSet, GameRoom, RoomIdentity,
                            lambda: generate_pin(), lambda pin: pin in rooms)
 room_initialization_lock = RLock()
+
+app.include_router(create_quiz_reports_router(
+    SessionLocal, User, QuizReport,
+    lambda authorization: require_authenticated_email(authorization, SECRET_KEY, ALGORITHM),
+))
 
 app.include_router(create_events_router(
     SessionLocal, User, EventDraft,

@@ -216,6 +216,21 @@ async def run_game_flow():
                 for socket in (host, player, display):
                     await receive_until(socket, 'game_over')
 
+                status, reports = await asyncio.to_thread(get, '/host/quiz-reports', token)
+                assert status == 200 and len(reports['items']) == 1, reports
+                summary = reports['items'][0]
+                assert summary['instance_id'] == instance and summary['participant_count'] == 1
+                report_path = '/host/quiz-reports/' + summary['id']
+                status, detail = await asyncio.to_thread(get, report_path, token)
+                assert status == 200 and detail['ranking'][0]['name'] == 'Ada'
+                assert 100 <= detail['ranking'][0]['score'] <= 110
+                status, _ = await asyncio.to_thread(get, report_path)
+                assert status == 401
+                status, _ = await asyncio.to_thread(get, report_path, other['access_token'])
+                assert status == 404
+                status, foreign = await asyncio.to_thread(get, '/host/quiz-reports', other['access_token'])
+                assert status == 200 and foreign['items'] == []
+
                 status, rejected = await asyncio.to_thread(
                     post, f'/next-question/{pin}', None, token
                 )
@@ -248,6 +263,19 @@ async def run_game_flow():
                         and event['scores'] == [['Ada', 0]]
                         for event in events
                     )
+                status, unchanged = await asyncio.to_thread(get, report_path, token)
+                assert status == 200 and unchanged == detail
+                status, ended = await asyncio.to_thread(post, f'/end-game/{pin}', None, token)
+                assert status == 200 and ended['status'] == 'completed'
+                for socket in (host, player, display):
+                    await receive_until(socket, 'game_over')
+                status, repeated = await asyncio.to_thread(get, '/host/quiz-reports?instance_id='+instance, token)
+                assert status == 200 and len(repeated['items']) == 2
+                assert repeated['items'][0]['id'] != summary['id']
+                status, closed = await asyncio.to_thread(post, f'/close-room/{pin}', None, token)
+                assert status == 200
+                status, retained = await asyncio.to_thread(get, report_path, token)
+                assert status == 200 and retained == detail
 
     status, room = await asyncio.to_thread(post, f'/create-room/{quiz_id}', None, token)
     assert status == 200 and room['room_pin']
