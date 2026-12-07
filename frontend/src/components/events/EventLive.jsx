@@ -14,22 +14,26 @@ function StepTitle({ step }) {
   return <>{step.kind === 'break' && <span aria-hidden="true">☕{' '}</span>}{step.title}</>;
 }
 
-function Program({ live, displayKey, onReport }) {
+function Program({ live, displayKey, onReport, display = false }) {
   const step = live.steps[live.cursor];
   const showing = live.view === 'step' && step;
   const total = live.steps.length;
   const completed = Math.min(live.cursor, total);
-  return <section className="qb-events__panel qb-live__program">
+  return <section className="qb-events__panel qb-live__program" data-display-kind={display ? (showing ? step.kind : step ? "agenda" : "completed") : undefined}>
     <div className="qb-live__summary">
+      {display && (!step || (showing && step.kind === "break")) && <span className="qb-live__display-symbol" aria-hidden="true">{step ? "☕" : "✓"}</span>}
       <p className="qb-live__eyebrow">{showing ? labels[step.kind] : step ? 'Sıradaki adım' : 'Etkinlik sona erdi'}</p>
-      <h2>{step ? <StepTitle step={step} /> : 'Program tamamlandı'}</h2>
+      <h2>{step ? (display && showing && step.kind === 'break' ? step.title : <StepTitle step={step} />) : 'Program tamamlandı'}</h2>
+      {display && !step && <p className="qb-live__display-message">Katılımınız için teşekkür ederiz!</p>}
+      {display && showing && step.kind === 'break' && <p className="qb-live__display-message">Kısa bir ara veriyoruz.</p>}
+      {display && showing && step.kind === 'quiz' && <p className="qb-live__display-message">Quiz için hazırlanın.</p>}
       {total > 0 && <div className="qb-live__progress">
         <span>{completed} / {total} adım tamamlandı</span>
         <progress aria-label="Program ilerlemesi" value={completed} max={total} />
       </div>}
     </div>
     {showing ? (!!live.page_count && <div className="qb-live__slide">
-      <p>Slayt {live.page + 1} / {live.page_count}</p>
+      <p className={display ? "qb-live__slide-counter" : undefined}>Slayt {live.page + 1} / {live.page_count}</p>
       <SlideImage key={`${live.revision}:${live.page}`} token={displayKey} path={`/display/program/page/${live.revision}?requested_page=${live.page}`} />
     </div>) : <ol className="qb-live__timeline">{live.steps.map((item, i) => {
       const status = i < live.cursor ? 'Tamamlandı' : i === live.cursor ? 'Sırada' : 'Bekliyor';
@@ -66,9 +70,9 @@ export function EventLiveDisplay({ displayKey, renderQuiz }) {
   }, [displayKey]);
   if (!error && live?.quiz_display) return renderQuiz(live.quiz_display);
   return <StageViewport enabled><main className="qb-events qb-live qb-live--display">
-    <header className="qb-live__header"><div><p className="qb-live__eyebrow">Etkinlik Programı</p><h1>{live?.title || 'Canlı Etkinlik'}</h1></div></header>
+    <header className="qb-live__header"><div><p className="qb-live__eyebrow">Etkinlik Programı</p><h1>{live?.title || 'Canlı Etkinlik'}</h1></div><span className="qb-live__display-brand">QuizBlast · LIVE DISPLAY</span></header>
     {error ? <p role="alert">Program bağlantısı kurulamadı. Yeniden deneniyor.</p>
-      : live ? <Program live={live} displayKey={displayKey} /> : <p role="status">Program yükleniyor…</p>}
+      : live ? <Program live={live} displayKey={displayKey} display /> : <p role="status">Program yükleniyor…</p>}
   </main></StageViewport>;
 }
 
