@@ -25,6 +25,29 @@ const describe = error => ({
   poll_session_closed: 'Anket daha önce kapatılmış.',
 }[error?.message] || 'İşlem başarısız oldu. Bağlantınızı kontrol edip tekrar deneyin.');
 
+function CopyLink({ value, label, buttonLabel }) {
+  const field = useRef(null);
+  const [feedback, setFeedback] = useState('');
+  useEffect(() => { setFeedback(''); }, [value]);
+  async function copy() {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(value);
+      setFeedback('Bağlantı kopyalandı.');
+    } catch {
+      field.current?.focus();
+      field.current?.select();
+      setFeedback('Otomatik kopyalanamadı. Seçili bağlantıyı elle kopyalayın.');
+    }
+  }
+  return <>
+    <label>{label} <input ref={field} value={value} readOnly aria-label={label}
+      onFocus={event => event.target.select()} /></label>
+    <button type="button" onClick={copy}>{buttonLabel}</button>
+    <p role="status" aria-live="polite">{feedback}</p>
+  </>;
+}
+
 export default function PollHost() {
   const { user } = useAuth();
   const [polls, setPolls] = useState([]);
@@ -183,13 +206,10 @@ export default function PollHost() {
                 Bağlantı localhost kullanıyor. Telefonlar için erişilebilir bir ağ adresi
                 üzerinden Host ekranını açın veya VITE_PUBLIC_APP_URL yapılandırın.
               </p>}
-            <label>Katılım bağlantısı <input value={link} readOnly aria-label="Katılım bağlantısı" /></label>
-            <button type="button" onClick={() => navigator.clipboard?.writeText(link)}>Bağlantıyı kopyala</button>
+            <CopyLink key={link} value={link} label="Katılım bağlantısı" buttonLabel="Bağlantıyı kopyala" />
+            <a href={link} target="_blank" rel="noopener noreferrer">Katılım bağlantısını aç</a>
             {displayLink && <div className="qb-poll-host__display-link">
-              <label>Display bağlantısı (salt okunur)
-                <input readOnly value={displayLink} aria-label="Display bağlantısı" />
-              </label>
-              <button type="button" onClick={() => navigator.clipboard?.writeText(displayLink)}>Display bağlantısını kopyala</button>
+              <CopyLink key={displayLink} value={displayLink} label="Display bağlantısı" buttonLabel="Display bağlantısını kopyala" />
               <a href={displayLink} target="_blank" rel="noreferrer">Display aç</a>
             </div>}
           </div>}
