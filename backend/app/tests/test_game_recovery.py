@@ -185,7 +185,8 @@ class GameRecoveryTests(unittest.TestCase):
     def test_quiz_report_api_owner_expiry_and_pagination(self):
         from datetime import datetime, timezone, timedelta
         from fastapi import FastAPI, HTTPException
-        from fastapi.testclient import TestClient
+        import asyncio
+        import json
         from sqlalchemy import Column, Integer, String
         from sqlalchemy.orm import declarative_base, sessionmaker
         from sqlalchemy.pool import StaticPool
@@ -229,33 +230,70 @@ class GameRecoveryTests(unittest.TestCase):
         owner = {'Authorization':'Bearer owner'}
         other = {'Authorization':'Bearer other'}
         path = '/host/quiz-reports'
-        with TestClient(app) as client:
-            self.assertEqual(client.get(path).status_code, 401)
-            self.assertEqual(client.get(path, headers={'Authorization':'Bearer deleted'}).status_code, 401)
-            first = client.get(path+'?limit=1', headers=owner)
-            self.assertEqual(first.status_code, 200)
-            self.assertEqual(first.headers['Cache-Control'], 'no-store')
-            self.assertEqual([x['id'] for x in first.json()['items']], ['a'*32])
-            self.assertEqual(first.json()['next_offset'], 1)
-            self.assertNotIn('ranking', first.json()['items'][0])
-            self.assertNotIn('host_email', first.json()['items'][0])
-            second = client.get(path+'?limit=1&offset=1', headers=owner).json()
-            self.assertEqual([x['id'] for x in second['items']], ['b'*32])
-            self.assertIsNone(second['next_offset'])
-            self.assertEqual(client.get(path+'?instance_id='+'f'*32, headers=owner).json()['items'], [])
-            self.assertEqual(client.get(path+'?limit=101', headers=owner).status_code, 422)
-            detail = client.get(path+'/'+'a'*32, headers=owner)
-            self.assertEqual(detail.status_code, 200)
-            self.assertEqual(detail.headers['Cache-Control'], 'no-store')
-            self.assertEqual(detail.json()['ranking'], [{'name':'Ada','score':250}])
-            self.assertEqual(detail.json()['participant_count'], 1)
-            for ident in ('c'*32, 'd'*32, 'f'*32):
-                response = client.get(path+'/'+ident, headers=owner)
-                self.assertEqual(response.status_code, 404)
-                self.assertEqual(response.json()['detail'], 'quiz_report_not_found')
-            self.assertEqual(client.get(path+'/'+'a'*32, headers=other).status_code, 404)
-            self.assertEqual(client.get(path+'/'+'a'*32).status_code, 401)
-            self.assertEqual(client.post(path+'/'+'a'*32, headers=owner).status_code, 405)
+        # Exercise the real ASGI routing/validation path without an extra
+        # HTTP client dependency in the pinned production image.
+        from types import SimpleNamespace
+        from urllib.parse import urlsplit
+
+        async def request(method, url, headers=None):
+            parsed = urlsplit(url)
+            messages = []
+            received = False
+
+            async def receive():
+                nonlocal received
+                if not received:
+                    received = True
+                    return {'type': 'http.request', 'body': b'', 'more_body': False}
+                return {'type': 'http.disconnect'}
+
+            async def send(message):
+                messages.append(message)
+
+            await app({
+                'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.4'},
+                'http_version': '1.1', 'method': method, 'scheme': 'http',
+                'path': parsed.path, 'raw_path': parsed.path.encode(),
+                'query_string': parsed.query.encode(), 'root_path': '',
+                'headers': [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()],
+                'client': ('127.0.0.1', 12345), 'server': ('testserver', 80),
+            }, receive, send)
+            response = next(m for m in messages if m['type'] == 'http.response.start')
+            body = b''.join(m.get('body', b'') for m in messages if m['type'] == 'http.response.body')
+            return SimpleNamespace(status_code=response['status'],
+                                   headers={k.decode().lower(): v.decode() for k, v in response['headers']},
+                                   json=lambda: json.loads(body))
+
+        client = SimpleNamespace(
+            get=lambda url, headers=None: asyncio.run(request('GET', url, headers)),
+            post=lambda url, headers=None: asyncio.run(request('POST', url, headers)),
+        )
+        self.assertEqual(client.get(path).status_code, 401)
+        self.assertEqual(client.get(path, headers={'Authorization':'Bearer deleted'}).status_code, 401)
+        first = client.get(path+'?limit=1', headers=owner)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.headers['cache-control'], 'no-store')
+        self.assertEqual([x['id'] for x in first.json()['items']], ['a'*32])
+        self.assertEqual(first.json()['next_offset'], 1)
+        self.assertNotIn('ranking', first.json()['items'][0])
+        self.assertNotIn('host_email', first.json()['items'][0])
+        second = client.get(path+'?limit=1&offset=1', headers=owner).json()
+        self.assertEqual([x['id'] for x in second['items']], ['b'*32])
+        self.assertIsNone(second['next_offset'])
+        self.assertEqual(client.get(path+'?instance_id='+'f'*32, headers=owner).json()['items'], [])
+        self.assertEqual(client.get(path+'?limit=101', headers=owner).status_code, 422)
+        detail = client.get(path+'/'+'a'*32, headers=owner)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.headers['cache-control'], 'no-store')
+        self.assertEqual(detail.json()['ranking'], [{'name':'Ada','score':250}])
+        self.assertEqual(detail.json()['participant_count'], 1)
+        for ident in ('c'*32, 'd'*32, 'f'*32):
+            response = client.get(path+'/'+ident, headers=owner)
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json()['detail'], 'quiz_report_not_found')
+        self.assertEqual(client.get(path+'/'+'a'*32, headers=other).status_code, 404)
+        self.assertEqual(client.get(path+'/'+'a'*32).status_code, 401)
+        self.assertEqual(client.post(path+'/'+'a'*32, headers=owner).status_code, 405)
 
     def test_transition_restores_score_and_answer_in_new_session(self):
         engine = create_engine('sqlite://')
