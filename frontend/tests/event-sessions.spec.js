@@ -127,21 +127,42 @@ test('EVENT-06 program Display follows slides, quiz and closing on one URL', asy
   await page.goto(displayUrl);
   await expect(page.getByRole('heading', { name: 'Opening' })).toBeVisible();
   await expect(page.getByRole('img', { name: 'Sunum slaytı' })).toBeVisible();
+  const controls = page.getByRole('group', { name: 'Ekran görünümü' });
+  await controls.getByRole('button', { name: 'Ekrana sığdır', exact: true }).click();
+  await controls.getByRole('button', { name: 'Tam ekran', exact: true }).click();
+  const originalStage = await page.locator('.qb-stage').elementHandle();
+  async function expectContinuousStage() {
+    await expect(controls).toHaveCount(1);
+    await expect(controls.getByRole('button', { name: 'Normal görünüm' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(controls.getByRole('button', { name: 'Tam ekrandan çık' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await originalStage.evaluate(node => node.isConnected && document.fullscreenElement === node)).toBe(true);
+  }
+  await expectContinuousStage();
   Object.assign(live, { page: 1, revision: 3 });
   await expect(page.getByText('Slayt 2 / 2')).toBeVisible();
+  await expectContinuousStage();
   Object.assign(live, { cursor: 1, revision: 4, page_count: 0, quiz_display: { pin: '654321', instance_id: instance } });
   await expect(page.getByRole('heading', { name: 'Oyuncular Bekleniyor...' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Oyunu Başlat' })).toHaveCount(0);
+  await expectContinuousStage();
+  // Return from quiz, then reopen it without changing the viewport or its modes.
+  Object.assign(live, { cursor: 2, view: 'agenda', revision: 5, quiz_display: null });
+  await expect(page.getByRole('heading', { name: /^(Sırada: )?Closing$/ })).toBeVisible();
+  await expectContinuousStage();
+  Object.assign(live, { cursor: 1, view: 'step', revision: 6, quiz_display: { pin: '654321', instance_id: instance } });
+  await expect(page.getByRole('heading', { name: 'Oyuncular Bekleniyor...' })).toBeVisible();
+  await expectContinuousStage();
+  await controls.getByRole('button', { name: 'Tam ekrandan çık' }).click();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Oyuncular Bekleniyor...' })).toBeVisible();
-  expect(quizConnections).toBe(2);
+  expect(quizConnections).toBe(3);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('quizblast_active_session')))).toEqual(original);
   expect(await page.evaluate(() => sessionStorage.getItem('quizblast_active_session'))).toBeNull();
-  Object.assign(live, { cursor: 2, view: 'agenda', revision: 5, quiz_display: null });
+  Object.assign(live, { cursor: 2, view: 'agenda', revision: 7, quiz_display: null });
   await expect(page.getByRole('heading', { name: /^(Sırada: )?Closing$/ })).toBeVisible();
   await expect(page.getByRole('listitem').filter({ hasText: 'Closing' })).toBeVisible();
   await expect(page.getByRole('img', { name: 'Sunum slaytı' })).toHaveCount(0);
-  Object.assign(live, { view: 'step', revision: 6, page: 0, page_count: 1 });
+  Object.assign(live, { view: 'step', revision: 8, page: 0, page_count: 1 });
   await expect(page.getByRole('heading', { name: 'Closing', exact: true })).toBeVisible();
   await expect(page.getByRole('img', { name: 'Sunum slaytı' })).toBeVisible();
   await expect(page).toHaveURL(displayUrl);

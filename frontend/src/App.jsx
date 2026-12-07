@@ -548,8 +548,8 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   if(mode==='display'&&!joined) return <DisplayConnect ownerSignedIn={Boolean(user?.token)} {...{roomPin,setRoomPin,connectDisplay,setMode:navigateMode}} styles={styles}/>;
 
 return (
-  <div className={`qb-game-shell${mode === "display" ? " qb-display-shell" : mode === "host" ? " qb-host-shell" : ""}`} style={styles.app}>
-  <StageViewport enabled={mode === "host" || mode === "display"} header={
+  <div className={`qb-game-shell${mode === "display" ? " qb-display-shell" : mode === "host" ? " qb-host-shell" : ""}`} style={programRoom ? { ...styles.app, minHeight: 0 } : styles.app}>
+  <StageViewport enabled={!programRoom && (mode === "host" || mode === "display")} header={
     <div className="qb-stage__game-header" style={styles.topbar}>
       <h1>{mode === "display" ? "📺 QuizBlast Display" : "QuizBlast 🚀"}</h1>
       <h2>PIN: {roomPin}</h2>

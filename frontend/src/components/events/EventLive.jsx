@@ -68,12 +68,12 @@ export function EventLiveDisplay({ displayKey, renderQuiz }) {
     refresh();
     return () => { active = false; clearTimeout(timer); };
   }, [displayKey]);
-  if (!error && live?.quiz_display) return renderQuiz(live.quiz_display);
-  return <StageViewport enabled><main className="qb-events qb-live qb-live--display">
+  // Keep the same viewport mounted across program and quiz projections.
+  return <StageViewport enabled>{!error && live?.quiz_display ? renderQuiz(live.quiz_display) : <main className="qb-events qb-live qb-live--display">
     <header className="qb-live__header"><div><p className="qb-live__eyebrow">Etkinlik Programı</p><h1>{live?.title || 'Canlı Etkinlik'}</h1></div><span className="qb-live__display-brand">QuizBlast · LIVE DISPLAY</span></header>
     {error ? <p role="alert">Program bağlantısı kurulamadı. Yeniden deneniyor.</p>
       : live ? <Program live={live} displayKey={displayKey} display /> : <p role="status">Program yükleniyor…</p>}
-  </main></StageViewport>;
+  </main>}</StageViewport>;
 }
 
 export default function EventLive({ token, eventId, onBack, onQuiz }) {
