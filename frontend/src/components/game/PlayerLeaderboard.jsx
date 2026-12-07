@@ -13,7 +13,7 @@ export default function PlayerLeaderboard({ visibleLeaderboard = [] }) {
       <div className="qb-player-leaderboard__rows">
         {visibleLeaderboard.map((player, index) => (
           <div className="qb-player-leaderboard__row" key={`${player[0]}-${index}`}>
-            <span className="qb-player-leaderboard__player"><span className="qb-player-leaderboard__rank">#{index + 1}</span><span className="qb-player-leaderboard__name">{player[0]}</span></span>
+            <span className="qb-player-leaderboard__player"><span className="qb-player-leaderboard__rank">#{index + 1}</span>{" "}<span className="qb-player-leaderboard__name">{player[0]}</span></span>
             <span className="qb-player-leaderboard__score">{player[1]} <small>puan</small></span>
           </div>
         ))}
