@@ -133,15 +133,17 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
   });
   if (reportStep) return <EventReport token={token} eventId={eventId} stepId={reportStep} onBack={() => setReportStep(null)} />;
   return <StageViewport enabled><main className="qb-events qb-live qb-live--control">
-    <header className="qb-live__header"><div><p className="qb-live__eyebrow">Event Studio</p><h1>Canlı Etkinlik</h1>{live?.title && <p>{live.title}</p>}</div><button disabled={busy} onClick={onBack}>Etkinliklere Dön</button></header>
+    <header className="qb-live__header"><div><p className="qb-live__eyebrow">QUIZBLAST EVENT STUDIO · HOST</p><h1>Canlı Etkinlik</h1>{live?.title && <p>{live.title}</p>}</div><button disabled={busy} onClick={onBack}>Etkinliklere Dön</button></header>
     {error && <p role="alert">{error}</p>}
-    {!live && <button disabled={busy} onClick={() => perform(() => startEventLive(token, eventId))}>Programı Başlat</button>}
+    {!live && <section className="qb-events__panel qb-live__start"><h2>Etkinlik kontrolü</h2><p>Hazır olduğunda programı başlat.</p><button disabled={busy} onClick={() => perform(() => startEventLive(token, eventId))}>Programı Başlat</button></section>}
     {live && <div className="qb-live__workspace">
       <Program live={live} displayKey={data.display_key} onReport={setReportStep} />
       <div className="qb-events__actions qb-live__controls">
+        <p className="qb-live__eyebrow qb-live__control-label">OPERATÖR PANELİ</p>
         <h2 className="qb-live__controls-title">Etkinlik Kontrol Alanı</h2>
+        <p className="qb-live__control-context">{live.view === "step" && step ? `Aktif adım: ${step.title}` : step ? `Sıradaki adım: ${step.title}` : "Program tamamlandı"}</p>
         <a className="qb-live__display-link" target="_blank" rel="noopener noreferrer" href={`/#event-display=${data.display_key}`}>Program Display’ini Aç</a>
-        {step && live.view === 'agenda' && <button disabled={busy} onClick={() => command('open')}>Sonraki Adımı Aç</button>}
+        {step && live.view === 'agenda' && <button className="qb-live__primary-action" disabled={busy} onClick={() => command('open')}>Sonraki Adımı Aç</button>}
         {live.view === 'step' && <>
           {automatic && <p>{playing ? `Slaytlar ${step.slide_seconds} saniyede bir ilerler.` : 'Son slayt. Sunum burada bekler.'}</p>}
           {!!live.page_count && !automatic && <>
@@ -160,10 +162,10 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
             <button disabled={busy || !live.page} onClick={() => command('previous_page')}>Önceki Slayt</button>
             <button disabled={busy || live.page + 1 >= live.page_count} onClick={() => command('next_page')}>Sonraki Slayt</button>
           </>}
-          {step?.kind === 'quiz' && <button disabled={busy} onClick={() => onQuiz(step)}>Quiz ve Oturuma Git</button>}
-          <button disabled={busy} onClick={() => command('complete')}>Adımı Bitir ve Programa Dön</button>
+          {step?.kind === 'quiz' && <button className="qb-live__primary-action" disabled={busy} onClick={() => onQuiz(step)}>Quiz ve Oturuma Git</button>}
+          <button className="qb-live__complete-action" disabled={busy} onClick={() => command('complete')}>Adımı Bitir ve Programa Dön</button>
         </>}
-        <button disabled={busy} onClick={() => perform(() => getEventLive(token, eventId))}>Güncel Durumu Yükle</button>
+        <button className="qb-live__refresh-action" disabled={busy} onClick={() => perform(() => getEventLive(token, eventId))}>Güncel Durumu Yükle</button>
       </div>
     </div>}
   </main></StageViewport>;

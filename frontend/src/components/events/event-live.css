@@ -96,3 +96,25 @@
 .qb-live--display .qb-live__timeline [data-kind="break"]{--step-bg:#ecfdf5;--step-accent:#166534}
 .qb-live--display .qb-live__timeline [data-kind="quiz"]{--step-bg:#f3e8ff;--step-accent:#6b21a8}
 .qb-live--display .qb-live__slide{background:var(--qb-surface);border-radius:0 0 23px 23px}
+
+/* UI-FID-04D — Operator workspace only. Preserve commands, revisions, keyboard handling and public Display. */
+.qb-live--control .qb-live__header,.qb-live--control .qb-live__summary{background:radial-gradient(ellipse at 100% 0%,#dbeafe,transparent 55%),linear-gradient(135deg,#fff,#eff6ff);color:#173575}
+.qb-live--control .qb-live__eyebrow{color:#1d4ed8}
+.qb-live--control .qb-live__start{background:#fff;border-color:#dbeafe;border-radius:24px;box-shadow:var(--qb-card-shadow)}
+.qb-live--control .qb-live__start h2{margin-top:0;color:#173575}
+.qb-live--control .qb-live__start p{color:#475569}
+.qb-live--control .qb-live__progress progress{height:16px;accent-color:#2563eb}
+.qb-live--control .qb-live__timeline li{background:#f8fafc;border-color:#dbeafe;border-inline-start-color:var(--step-accent)}
+.qb-live--control .qb-live__timeline [data-complete="true"]{background:#f0fdf4;border-color:#bbf7d0;border-inline-start-color:#16a34a}
+.qb-live--control .qb-live__timeline [aria-current="step"]{background:#eff6ff;outline:2px solid #2563eb;outline-offset:-2px}
+.qb-live--control .qb-live__timeline [data-complete="true"] .qb-live__number{background:#166534}
+.qb-live--control .qb-live__number{border-radius:10px;font-variant-numeric:tabular-nums}
+.qb-live--control .qb-live__controls{padding:clamp(16px,2.2vw,24px);background:#fff;border-color:#dbeafe}
+.qb-live--control .qb-live__controls .qb-live__control-label{color:#1d4ed8;font-size:.72rem}
+.qb-live--control .qb-live__controls .qb-live__control-context{padding:12px;border:1px solid #dbeafe;border-radius:12px;background:#eff6ff;color:#173575;font-weight:650;margin-bottom:4px}
+.qb-live--control .qb-live__controls .qb-live__primary-action{background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:750}
+.qb-live--control .qb-live__controls .qb-live__complete-action{background:#fff7ed;color:#9a3412;border-color:#fdba74;font-weight:700}
+.qb-live--control .qb-live__controls .qb-live__refresh-action{background:#f8fafc;color:#334155;border-color:#cbd5e1}
+.qb-live--control .qb-live__slide img{max-width:100%;height:auto;object-fit:contain}
+.qb-live--control .qb-live__controls a:focus-visible{outline:3px solid #2563eb;outline-offset:3px}
+@media(max-width:480px){.qb-live--control{padding:12px}.qb-live--control .qb-live__header{padding:16px}.qb-live--control .qb-live__controls{padding:14px}}
