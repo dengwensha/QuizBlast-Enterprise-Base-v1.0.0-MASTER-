@@ -25,3 +25,18 @@
 .qb-player-leaderboard{border-color:var(--qb-card-outline);box-shadow:var(--qb-card-shadow)}
 .qb-player-leaderboard__row{background:var(--qb-primary-50);border-color:var(--qb-card-outline)}
 .qb-player-leaderboard__row:first-child{background:#fff7df}
+
+/* UI-FID-02D: present existing ranking and scores without reordering players. */
+.qb-player-leaderboard{box-sizing:border-box;width:min(100%,920px);margin:0 auto;padding:clamp(16px,4vw,32px);border-radius:28px;background:radial-gradient(ellipse at 95% 0%,#dbeafe,transparent 45%),#fff}
+.qb-player-leaderboard__heading{gap:12px}
+.qb-player-leaderboard__heading>span{display:grid;place-items:center;width:48px;height:48px;border-radius:14px;background:#dbeafe;font-size:24px}
+.qb-player-leaderboard__heading h2{font-size:clamp(22px,5vw,30px);letter-spacing:-.025em}
+.qb-player-leaderboard__row{background:#f8fafc;border-color:#dbeafe;border-radius:16px}
+.qb-player-leaderboard__row:first-child{background:#fffbeb;border-color:#fde68a}
+.qb-player-leaderboard__player{display:flex;align-items:center;gap:12px}
+.qb-player-leaderboard__rank{display:grid;place-items:center;flex-shrink:0;min-width:36px;min-height:36px;padding:0 4px;box-sizing:border-box;border-radius:10px;background:#dbeafe;color:#1e40af;font-variant-numeric:tabular-nums}
+.qb-player-leaderboard__row:first-child .qb-player-leaderboard__rank{background:#fde68a;color:#78350f}
+.qb-player-leaderboard__name{min-width:0;overflow-wrap:anywhere}
+.qb-player-leaderboard__score{color:#1d4ed8;font-size:clamp(16px,4vw,22px)}
+.qb-player-leaderboard__score small{font-size:11px;font-weight:600;color:#475569}
+@media(max-width:640px){.qb-player-leaderboard{border-radius:22px}.qb-player-leaderboard__player{gap:8px}.qb-player-leaderboard__rank{min-width:30px;min-height:30px}.qb-player-leaderboard__score{font-size:15px}}

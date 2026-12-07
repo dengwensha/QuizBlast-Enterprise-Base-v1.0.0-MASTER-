@@ -24,3 +24,17 @@
 .qb-player-result__bar{height:10px}
 .qb-player-result__label{font-weight:600}
 @media(max-width:640px){.qb-player-result{border-radius:20px}.qb-player-result__row{padding:8px 10px}}
+
+/* UI-FID-02D: answer reveal, without altering result data or distribution scaling. */
+.qb-player-result{box-sizing:border-box;padding:clamp(16px,4vw,32px);background:radial-gradient(ellipse at 95% 0%,#dbeafe,transparent 40%),#fff;border-radius:28px}
+.qb-player-result__eyebrow{color:#1d4ed8;font-size:12px;font-weight:800}
+.qb-player-result__correct{display:flex;align-items:center;justify-content:center;gap:12px;background:#ecfdf5;border-color:#86efac;color:#166534;text-align:left}
+.qb-player-result__correct>span:last-child{min-width:0;overflow-wrap:anywhere}
+.qb-player-result__check{display:grid;place-items:center;flex:0 0 40px;height:40px;border-radius:50%;background:#166534;color:#fff;font-size:24px}
+.qb-player-result__explanation{padding:12px 16px;background:#eff6ff;border-radius:14px;line-height:1.5;overflow-wrap:anywhere}
+.qb-player-result__row{background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px}
+.qb-player-result__row--correct{background:#f0fdf4;border-color:#86efac}
+.qb-player-result__label>span:first-child{min-width:0;overflow-wrap:anywhere}
+.qb-player-result__label>span:last-child{flex-shrink:0;font-variant-numeric:tabular-nums}
+.qb-player-result__tag{display:inline-block;margin-inline-start:8px;color:#166534;font-weight:750;font-size:11px}
+@media(max-width:640px){.qb-player-result{border-radius:22px}.qb-player-result__label{flex-direction:row;flex-wrap:wrap;gap:6px}.qb-player-result__check{flex-basis:32px;height:32px;font-size:20px}}
