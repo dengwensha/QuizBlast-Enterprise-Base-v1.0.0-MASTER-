@@ -74,3 +74,15 @@
 .qb-welcome__button:focus-visible,.qb-welcome__card input:focus-visible{outline:2px solid var(--qb-primary-600);outline-offset:2px}
 @media(max-width:760px){.qb-welcome__shell{grid-template-columns:minmax(0,1fr);max-width:480px;gap:20px}.qb-welcome__intro{padding:0}.qb-welcome__guest{max-width:none}.qb-welcome__intro h2{margin-top:16px}.qb-welcome__card{padding:24px}}
 @media(max-width:560px){.qb-home__hero{padding:20px;gap:12px}.qb-home__hero-art{min-height:110px}.qb-home__art-card{width:140px;padding:10px}.qb-home__art-card>span{height:42px;font-size:26px}.qb-home__art-options i{height:13px}.qb-home__header{gap:12px}.qb-home__profile{gap:8px}.qb-home__action{gap:12px}.qb-home__icon{flex-basis:44px;height:44px;font-size:23px}}
+
+/* UI-FID-01A: authenticated home header only; existing actions stay intact. */
+.qb-home .qb-home__header{padding:16px 20px;background:var(--qb-surface);border:1px solid var(--qb-card-outline);border-radius:20px;box-shadow:var(--qb-card-shadow);gap:16px 24px}
+.qb-home .qb-home__identity{flex-shrink:0;gap:8px}
+.qb-home .qb-home__brand{font-size:clamp(24px,3vw,32px);letter-spacing:-.04em}
+.qb-home .qb-home__top-nav{display:flex;flex:1 1 auto;justify-content:center;align-items:center;flex-wrap:wrap;gap:4px;min-width:0}
+.qb-home .qb-home__top-nav button{min-height:44px;padding:8px 14px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--qb-navy-900);font:inherit;font-size:14px;font-weight:650;cursor:pointer}
+.qb-home .qb-home__top-nav button:hover{background:var(--qb-primary-50);color:var(--qb-primary-700);border-color:var(--qb-card-outline)}
+.qb-home .qb-home__top-nav button:focus-visible{outline:2px solid var(--qb-primary-600);outline-offset:2px}
+.qb-home .qb-home__profile{justify-content:flex-end}
+@media(max-width:1024px){.qb-home .qb-home__top-nav{order:3;flex-basis:100%;justify-content:flex-start;border-top:1px solid var(--qb-card-outline);padding-top:8px}}
+@media(max-width:560px){.qb-home .qb-home__header{padding:12px;gap:12px}.qb-home .qb-home__profile{justify-content:flex-start}.qb-home .qb-home__top-nav{justify-content:flex-start;gap:2px}.qb-home .qb-home__top-nav button{padding-inline:10px}}

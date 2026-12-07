@@ -439,6 +439,11 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
             <h1 className="qb-home__brand">QuizBlast</h1>
             <span className="qb-home__edition">Enterprise</span>
           </div>
+          <nav className="qb-home__top-nav" aria-label="Üst navigasyon">
+            <button type="button" onClick={()=>{navigateMode('host');loadQuizzes();}}>Yarışmalar</button>
+            <button type="button" onClick={()=>window.location.assign('/?poll-host=1')}>Anketler</button>
+            <button type="button" onClick={()=>navigateMode('events')}>Etkinlikler</button>
+          </nav>
           <div className="qb-home__profile">
             <span className="qb-home__account">{user.email}</span>
             <button className="qb-home__logout" onClick={logout}>Çıkış Yap</button>
