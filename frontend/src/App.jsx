@@ -598,7 +598,15 @@ return (
 
       {!question && !gameOver && mode !== "player" && (
         <div className={mode === "display" ? "qb-display-lobby" : mode === "host" ? "qb-host-lobby" : undefined} style={styles.waiting}>
+          {mode === "display" && <p className="qb-display-lobby__brand">QuizBlast · Enterprise</p>}
           <h1>Oyuncular Bekleniyor...</h1>
+          {mode === "display" && <>
+            <div className="qb-display-lobby__summary">
+              <div className="qb-display-lobby__metric"><span>Katılım PIN'i</span><strong>{roomPin}</strong></div>
+              <div className="qb-display-lobby__metric"><span>Katılımcı sayısı</span><strong>{visiblePlayers.length}</strong></div>
+            </div>
+            <p className="qb-display-lobby__hint">Telefonunuzla yukarıdaki QR kodunu okutun veya PIN ile katılın.</p>
+          </>}
           {visiblePlayers.map((p, i) => (
             <div key={i} className={mode === "display" ? "qb-display-lobby__player" : mode === "host" ? "qb-host-lobby__player" : undefined} style={styles.player}>
               👤 {p}

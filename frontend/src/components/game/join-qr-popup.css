@@ -128,3 +128,11 @@
 .qb-join-qr__close{border-radius:12px;background:var(--qb-primary-50);color:var(--qb-primary-700);border:1px solid var(--qb-primary-200)}
 .qb-join-qr__pin{color:var(--qb-primary-700);font-variant-numeric:tabular-nums}
 .qb-join-qr__arrival{background:var(--qb-primary-50);border-color:var(--qb-card-outline)}
+
+/* UI-FID-03A: Display-only invitation styling; keep canvas sizing and arrival grid intact. */
+.qb-display-shell .qb-join-qr__trigger{background:#eff6ff;border-color:#bfdbfe;color:#1e40af}
+.qb-display-shell .qb-join-qr__trigger canvas{background:#fff}
+.qb-display-shell .qb-join-qr__dialog{background:#fff;border-color:#bfdbfe}
+.qb-display-shell .qb-join-qr__dialog h2{color:#173575}
+.qb-display-shell .qb-join-qr__pin{font-weight:700;color:#173575}
+.qb-display-shell .qb-join-qr__pin strong{color:#1d4ed8;overflow-wrap:anywhere}

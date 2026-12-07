@@ -119,3 +119,15 @@
 .qb-host-shell .qb-host-lobby{margin-top:24px!important;padding:clamp(18px,4vw,36px);border:1px solid var(--qb-card-outline);border-radius:24px;background:var(--qb-surface);box-shadow:var(--qb-card-shadow)}
 .qb-host-shell .qb-host-lobby h1{color:var(--qb-navy-900);font-size:clamp(24px,4vw,42px);letter-spacing:-.025em}
 .qb-host-shell .qb-host-lobby__player{display:inline-block;max-width:100%;box-sizing:border-box;padding:10px 16px;border:1px solid var(--qb-primary-200);border-radius:14px;background:var(--qb-primary-50);overflow-wrap:anywhere;font-size:clamp(16px,2vw,24px)!important}
+
+/* UI-FID-03A: Display-only waiting room; retain viewport sizing and game controls. */
+.qb-display-shell .qb-display-lobby{margin-top:clamp(12px,3vh,36px)!important;padding:clamp(16px,3vw,40px);background:radial-gradient(ellipse at 95% 0%,#dbeafe,transparent 45%),#fff;border-radius:28px;min-width:0;box-sizing:border-box}
+.qb-display-shell .qb-display-lobby__brand{margin:0;color:#1d4ed8;font-size:clamp(14px,1.5vw,22px);font-weight:800;letter-spacing:.05em}
+.qb-display-shell .qb-display-lobby h1{margin:12px 0 24px;color:#173575;line-height:1.15;letter-spacing:-.025em;overflow-wrap:anywhere}
+.qb-display-shell .qb-display-lobby__summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(8px,2vw,20px);max-width:800px;margin:0 auto}
+.qb-display-shell .qb-display-lobby__metric{display:grid;justify-items:center;gap:6px;padding:clamp(12px,2vw,24px);min-width:0;background:#eff6ff;border:1px solid #bfdbfe;border-radius:20px;color:#1e40af}
+.qb-display-shell .qb-display-lobby__metric span{font-weight:650;font-size:clamp(14px,1.6vw,24px)}
+.qb-display-shell .qb-display-lobby__metric strong{font-size:clamp(28px,5vw,68px);line-height:1.1;font-variant-numeric:tabular-nums;max-width:100%;overflow-wrap:anywhere}
+.qb-display-shell .qb-display-lobby__hint{margin:18px auto;color:#334155;font-size:clamp(15px,1.8vw,24px);line-height:1.4}
+.qb-display-shell .qb-display-lobby__player{margin:4px!important;padding:8px 12px;background:#f8fafc;border-color:#dbeafe;color:#173575;font-size:clamp(15px,1.6vw,24px)!important;border-radius:12px}
+@media(max-width:640px){.qb-display-shell .qb-display-lobby{padding:14px;border-radius:20px}.qb-display-shell .qb-display-lobby h1{margin:10px 0 16px}.qb-display-shell .qb-display-lobby__metric{border-radius:14px}.qb-display-shell .qb-display-lobby__player{padding:6px 8px}}
