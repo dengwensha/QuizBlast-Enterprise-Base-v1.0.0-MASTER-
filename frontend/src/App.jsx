@@ -513,6 +513,12 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
           <button className="qb-home__module--admin qb-home__action" aria-label="🧠 Admin Panel" onClick={()=>{navigateMode('admin');loadQuizzes();}}><span aria-hidden="true" className="qb-home__icon"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" focusable="false"><rect x="6" y="6" width="15" height="15" rx="3"/><rect x="27" y="6" width="15" height="15" rx="3"/><rect x="6" y="27" width="15" height="15" rx="3"/><rect x="27" y="27" width="15" height="15" rx="3"/></svg></span><span>Admin Panel<small>İçerik yönetimi</small></span></button>
           <button className="qb-home__module--content qb-home__action" aria-label="📚 Hazır Soru Setleri" onClick={()=>navigateMode('content')}><span aria-hidden="true" className="qb-home__icon"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" focusable="false"><path d="M5 9c8-3 14-2 19 3v30c-5-5-11-6-19-3ZM43 9c-8-3-14-2-19 3v30c5-5 11-6 19-3M11 18l7 2m-7 6 7 2m12-8 7-2m-7 10 7-2"/></svg></span><span>Hazır Soru Setleri<small>Hazır içerikler</small></span></button>
         </nav>
+        <footer className="qb-home__benefits" aria-label="Platform özellikleri">
+          <div><strong>Canlı yarışmalar</strong><span>PIN ile katılım</span></div>
+          <div><strong>Canlı anketler</strong><span>Anlık sonuçlar</span></div>
+          <div><strong>Etkinlik yönetimi</strong><span>Program ve sunumlar</span></div>
+          <div><strong>İçerik yönetimi</strong><span>Quiz ve soru setleri</span></div>
+        </footer>
       </div>
     </main>
   );
