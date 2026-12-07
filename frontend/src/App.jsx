@@ -625,6 +625,7 @@ return (
 
       {gameOver && mode !== "player" && (
         <GameOver
+          display={mode === "display"}
           podium={podium}
           visibleLeaderboard={visibleLeaderboard}
           finalLimit={finalLimit}

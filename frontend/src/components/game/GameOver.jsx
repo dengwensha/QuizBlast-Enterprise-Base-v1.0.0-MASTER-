@@ -1,5 +1,6 @@
 import React from "react";
 export default function GameOver({
+  display = false,
   podium,
   visibleLeaderboard,
   finalLimit,
@@ -7,7 +8,9 @@ export default function GameOver({
 }) {
   return (
     <div className="qb-final" style={styles.gameOver}>
+      {display && <p className="qb-final__eyebrow">QuizBlast · Final</p>}
       <h1 style={styles.gameOverTitle}>GAME OVER 🎉</h1>
+      {display && <p className="qb-final__message">Tüm katılımcılarımıza teşekkürler!</p>}
 
       <div className="qb-final__podium" style={styles.podium}>
         {podium[1] && (
@@ -21,6 +24,7 @@ export default function GameOver({
             }}
           >
             🥈
+            {display && <small className="qb-final__place">2. sıra</small>}
             <h2>{podium[1][0]}</h2>
             <h3>{podium[1][1]}</h3>
           </div>
@@ -37,6 +41,7 @@ export default function GameOver({
             }}
           >
             👑
+            {display && <small className="qb-final__place">1. sıra</small>}
             <h1>{podium[0][0]}</h1>
             <h2>{podium[0][1]}</h2>
           </div>
@@ -53,6 +58,7 @@ export default function GameOver({
             }}
           >
             🥉
+            {display && <small className="qb-final__place">3. sıra</small>}
             <h2>{podium[2][0]}</h2>
             <h3>{podium[2][1]}</h3>
           </div>
@@ -60,11 +66,12 @@ export default function GameOver({
       </div>
 
       <div className="qb-final__board" style={styles.finalBoard}>
+        {display && <h2 className="qb-final__board-title">Final Sıralaması</h2>}
         {visibleLeaderboard.slice(0, finalLimit).map((p, i) => (
           <div key={i} className="qb-final__row" style={styles.finalRow}>
-            <span>
+            {display ? <span className="qb-final__player"><span className="qb-final__rank">#{i + 1}</span>{" "}<span className="qb-final__name">{p[0]}</span></span> : <span>
               #{i + 1} {p[0]}
-            </span>
+            </span>}
             <span>{p[1]}</span>
           </div>
         ))}
