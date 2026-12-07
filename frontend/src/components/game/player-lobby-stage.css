@@ -35,3 +35,20 @@
 .qb-player-lobby__roster{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .qb-player-lobby__player{min-width:0;background:var(--qb-primary-50);border-color:var(--qb-card-outline);padding:12px 14px}
 @media(max-width:480px){.qb-player-lobby{gap:12px}.qb-player-lobby__card,.qb-player-lobby__players{padding:20px 16px;border-radius:20px}.qb-player-lobby__roster{grid-template-columns:1fr}.qb-player-lobby__player{padding:10px 12px}}
+
+/* UI-FID-02B: branded lobby without changing roster or room state. */
+.qb-player-lobby .qb-player-lobby__card{background:radial-gradient(ellipse at 50% 10%,#dbeafe,transparent 56%),linear-gradient(150deg,#fff,#eff6ff);border-radius:28px}
+.qb-player-lobby .qb-player-lobby__art{width:min(100%,220px);margin:0 auto 12px}
+.qb-player-lobby .qb-player-lobby__art svg{display:block;width:100%;height:auto}
+.qb-player-lobby .qb-player-lobby__waiting{display:flex;align-items:center;justify-content:center;gap:7px;margin-top:16px}
+.qb-player-lobby .qb-player-lobby__waiting i{width:8px;height:8px;border-radius:50%;background:#2563eb;animation:qb-lobby-wait 1.5s ease-in-out infinite}
+.qb-player-lobby .qb-player-lobby__waiting i:nth-child(2){animation-delay:.2s}
+.qb-player-lobby .qb-player-lobby__waiting i:nth-child(3){animation-delay:.4s}
+@keyframes qb-lobby-wait{0%,100%{opacity:.4;transform:translateY(0)}50%{opacity:1;transform:translateY(-4px)}}
+@media(prefers-reduced-motion:reduce){.qb-player-lobby .qb-player-lobby__waiting i{animation:none}}
+.qb-player-lobby .qb-player-lobby__identity span{padding:10px 16px;border-radius:14px}
+.qb-player-lobby .qb-player-lobby__player{display:flex;align-items:center;gap:10px}
+.qb-player-lobby .qb-player-lobby__avatar{display:grid;place-items:center;flex:0 0 32px;height:32px;border-radius:50%;background:#dbeafe;color:#1d4ed8}
+.qb-player-lobby .qb-player-lobby__avatar svg{width:20px;height:20px}
+.qb-player-lobby .qb-player-lobby__player-name{min-width:0;overflow-wrap:anywhere}
+@media(max-width:480px){.qb-player-lobby .qb-player-lobby__art{width:min(100%,170px);margin-bottom:8px}.qb-player-lobby .qb-player-lobby__card{border-radius:22px}.qb-player-lobby .qb-player-lobby__identity span{padding:9px 12px}}
