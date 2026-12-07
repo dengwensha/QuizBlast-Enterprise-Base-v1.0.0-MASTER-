@@ -1,0 +1,10 @@
+.qb-quiz-reports__summary{display:flex;flex-wrap:wrap;gap:12px 24px;color:var(--qb-text-secondary)}
+.qb-quiz-reports__summary strong{font-size:1.5rem;color:var(--qb-primary-700)}
+.qb-quiz-reports__table{overflow:auto;max-width:100%}
+.qb-quiz-reports table{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums}
+.qb-quiz-reports caption{text-align:left;font-weight:700;padding:16px 0;color:var(--qb-primary-700)}
+.qb-quiz-reports th,.qb-quiz-reports td{padding:12px;border-bottom:1px solid var(--qb-border);overflow-wrap:anywhere}
+.qb-quiz-reports th{background:var(--qb-primary-50);color:var(--qb-primary-700)}
+.qb-quiz-reports th:last-child,.qb-quiz-reports td:last-child{text-align:right}
+.qb-quiz-reports__pages{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.qb-quiz-reports button[aria-pressed="true"]{border-color:var(--qb-primary-600);background:var(--qb-primary-100)}

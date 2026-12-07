@@ -17,6 +17,7 @@ import PlayerGameOver from "./components/game/PlayerGameOver";
 import DisplayConnect from "./components/game/DisplayConnect";
 import JoinScreen from "./components/game/JoinScreen";
 import HostSetup from "./components/game/HostSetup";
+import QuizReports from "./components/game/QuizReports";
 import ContentLibrary from "./components/content/ContentLibrary";
 import { copyContentSet } from "./services/contentService";
 import QuestionGame from "./components/game/QuestionGame";
@@ -106,6 +107,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
     } catch { return false; }
   });
   const [hostRooms, setHostRooms] = useState([]);
+  const [reportView, setReportView] = useState(null);
   const joinedRef = useRef(false);
   const modeRef = useRef(mode);
   const activeHistoryRef = useRef(false);
@@ -117,10 +119,12 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
     } catch { return false; }
   };
   const navigateMode = (nextMode) => {
+    setReportView(null);
     window.history.pushState({ quizblastMode: nextMode }, '', window.location.href);
     setMode(nextMode);
   };
   const replaceMode = (nextMode) => {
+    setReportView(null);
     pendingPlayerJoinRef.current = false;
     window.history.replaceState({ ...(window.history.state || {}), quizblastMode: nextMode, quizblastActiveSession: false }, '', window.location.href);
     activeHistoryRef.current = false;
@@ -219,7 +223,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   const visiblePlayers=players.filter(p=>p!=='HOST'&&p!=='DISPLAY'); const visibleLeaderboard=leaderboard.filter(p=>p[0]!=='HOST'&&p[0]!=='DISPLAY'); const podium=useMemo(()=>visibleLeaderboard.slice(0,3),[visibleLeaderboard]);
   joinedRef.current = joined;
   modeRef.current = mode;
-  const logout=()=>{closeSession(); clearAuth(); replaceMode(null); clearQuizState();};
+  const logout=()=>{setReportView(null);closeSession(); clearAuth(); replaceMode(null); clearQuizState();};
   const leaveGame=()=>{closeSession(); replaceMode(returnEvent ? 'events' : null);};
   useEffect(() => {
     if (programRoom) return;
@@ -544,7 +548,8 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
   if(mode==='admin') return <AdminView styles={styles} admin={admin} {...{quizzes,selectedQuizId,setSelectedQuizId,selectedQuestions,importExcel,commitImport,importPreview,importing,importSummary,setMode:navigateMode}} />;
   if(restoringSession && !joined && hasActiveSession()) return <div style={styles.splash}><div style={styles.center}><h2>Odaya yeniden bağlanılıyor...</h2><button onClick={leaveGame} style={styles.mainButton}>Oyundan Çık</button></div></div>;
   if(reconnecting) return <div style={styles.splash}><div style={styles.center}><h2>Odaya yeniden bağlanılıyor...</h2><button onClick={leaveGame} style={styles.mainButton}>Oyundan Çık</button></div></div>;
-  if(mode==='host'&&!joined) return <HostSetup {...{quizzes,selectedQuizId,setSelectedQuizId,loadSelectedQuestions,finalLimit,setFinalLimit,createRoom,selectedQuestions,setMode:navigateMode,styles,hostRooms,hostRoomsError,returnToRoom}} />;
+  if(mode==='host' && user?.token && reportView && (!joined || gameOver)) return <QuizReports key={`${user.email}:${reportView.instanceId || 'history'}`} token={user.token} instanceId={reportView.instanceId} onBack={()=>setReportView(null)} />;
+  if(mode==='host'&&!joined) return <HostSetup onReports={()=>setReportView({})} {...{quizzes,selectedQuizId,setSelectedQuizId,loadSelectedQuestions,finalLimit,setFinalLimit,createRoom,selectedQuestions,setMode:navigateMode,styles,hostRooms,hostRoomsError,returnToRoom}} />;
   if(mode==='player'&&!joined) return <JoinScreen {...{roomPin,setRoomPin,name,setName,joinRoom,setMode:navigateMode}}styles={styles} />;
   if(programRoom && !joined) return <p role="status">Quiz Display bağlanıyor…</p>;
   if(mode==='display'&&!joined) return <DisplayConnect ownerSignedIn={Boolean(user?.token)} {...{roomPin,setRoomPin,connectDisplay,setMode:navigateMode}} styles={styles}/>;
@@ -640,6 +645,15 @@ return (
         />
       )}
 
+      {gameOver && mode === "host" && !returnEvent && user?.token && (
+        <div style={{textAlign:"center",margin:"20px 0"}}>
+          <button className="qb-host-setup__action qb-host-setup__primary" onClick={()=>{
+            const session=readInvitationCompatibleSession();
+            if(session?.who==="HOST" && session.pin===roomPin && session.instanceId) setReportView({instanceId:session.instanceId});
+            else setReportView({});
+          }}>Sonuç Raporu</button>
+        </div>
+      )}
       {gameOver && mode !== "player" && (
         <GameOver
           display={mode === "display"}

@@ -25,6 +25,7 @@ export default function HostSetup({
   hostRooms,
   hostRoomsError,
   returnToRoom,
+  onReports,
 }) {
   return (
     <div className="qb-host-setup">
@@ -50,6 +51,11 @@ export default function HostSetup({
           </div>)}
         </div>}
         {hostRoomsError && <p role="alert">Açık odalar yüklenemedi. Sayfayı yenileyip tekrar deneyin.</p>}
+        <div className="qb-host-setup__panel">
+          <h2>Geçmiş Yarışma Raporları</h2>
+          <p>Tamamlanan yarışmaların tüm katılımcı sonuçlarına erişin.</p>
+          <button type="button" onClick={onReports} className="qb-host-setup__action qb-host-setup__return">Raporları Gör</button>
+        </div>
         <div className="qb-host-setup__panel">
           <h2>Quiz Seç</h2>
 

@@ -102,3 +102,21 @@ for (const width of [320, 390, 768]) {
     await expect(page.getByPlaceholder('E-posta')).toBeVisible();
   });
 }
+
+
+test('R03-E01C host report history shows complete persisted ranking', async ({page})=>{
+  await mockHome(page);
+  const report={id:'a'.repeat(32),instance_id:'b'.repeat(32),pin:'123456',quiz_id:7,quiz_title:'Archived Quiz',completed_at:'2026-12-08T00:00:00Z',expires_at:'2026-12-23T00:00:00Z',participant_count:12};
+  const ranking=Array.from({length:12},(_,i)=>({name:'Contestant '+(i+1),score:1200-i*100}));
+  await page.route('**/api/host/quiz-reports?*',route=>route.fulfill({json:{items:[report],next_offset:null}}));
+  await page.route('**/api/host/quiz-reports/'+report.id,route=>route.fulfill({json:{...report,ranking}}));
+  await page.goto(base);
+  await page.getByRole('button',{name:'Host Game'}).click();
+  await page.getByRole('button',{name:'Raporları Gör'}).click();
+  await expect(page.getByRole('heading',{name:'Geçmiş Yarışma Raporları'})).toBeVisible();
+  await page.getByRole('button',{name:'Raporu Aç'}).click();
+  await expect(page.getByRole('region',{name:'Tam sonuç raporu'}).locator('tbody tr')).toHaveCount(12);
+  await expect(page.getByRole('cell',{name:'Contestant 12',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Geri Dön'}).click();
+  await expect(page.getByRole('heading',{name:/Host Dashboard/})).toBeVisible();
+});

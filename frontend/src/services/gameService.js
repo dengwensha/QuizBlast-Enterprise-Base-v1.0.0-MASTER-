@@ -90,3 +90,18 @@ export async function endGameRequest(roomPin, token) {
   });
   return response.json();
 }
+
+
+export async function listQuizReportsRequest(token, { instanceId, offset = 0, limit = 50 } = {}) {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (instanceId) params.set("instance_id", instanceId);
+  const response = await fetch(`${API}/host/quiz-reports?${params}`, { headers: createAuthorizationHeaders(token), cache: "no-store" });
+  if (!response.ok) throw new Error(`quiz_report_http_${response.status}`);
+  return response.json();
+}
+
+export async function getQuizReportRequest(token, id) {
+  const response = await fetch(`${API}/host/quiz-reports/${encodeURIComponent(id)}`, { headers: createAuthorizationHeaders(token), cache: "no-store" });
+  if (!response.ok) throw new Error(`quiz_report_http_${response.status}`);
+  return response.json();
+}
