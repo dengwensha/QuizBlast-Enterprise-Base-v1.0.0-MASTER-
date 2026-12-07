@@ -115,15 +115,19 @@ export default function EventStudio({ user, initialLiveEvent, onBack, onOpenHost
   return <main className="qb-events qb-events--studio">
     <header className="qb-events__hero"><div><p className="qb-events__eyebrow">QUIZBLAST EVENT STUDIO</p><h1>Etkinliklerim</h1><p>Programını hazırla, sunumlarını ekle ve etkinliğini yönet.</p></div>
       <button onClick={onBack} disabled={saving}>Ana Menü</button></header>
-    {error && <p role="alert">{error}</p>}
-    {feedback && <p role="status">{feedback}</p>}
-    {editor ? <form onSubmit={submit} className="qb-events__panel">
-      <h2>{editor.id ? 'Etkinliği Düzenle' : 'Yeni Etkinlik'}</h2>
-      <label>Etkinlik başlığı<input required maxLength={160} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} disabled={saving} /></label>
-      <label>Kurum adı (isteğe bağlı)<input maxLength={160} value={form.organization} onChange={e => setForm({ ...form, organization: e.target.value })} disabled={saving} /></label>
+    {error && <p className="qb-events__notice qb-events__notice--error" role="alert">{error}</p>}
+    {feedback && <p className="qb-events__notice qb-events__notice--success" role="status">{feedback}</p>}
+    {editor ? <form onSubmit={submit} className="qb-events__panel qb-events__editor" aria-busy={saving}>
+      <div className="qb-events__editor-header">
+        <p className="qb-events__eyebrow">ETKİNLİK BİLGİLERİ</p>
+        <h2>{editor.id ? 'Etkinliği Düzenle' : 'Yeni Etkinlik'}</h2>
+        <p>Etkinliğinin temel bilgilerini belirle.</p>
+      </div>
+      <label>Etkinlik başlığı<input required maxLength={160} placeholder="Örn. Kurumsal etkinlik" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} disabled={saving} /></label>
+      <label>Kurum adı (isteğe bağlı)<input maxLength={160} placeholder="Kurum veya ekip adı" value={form.organization} onChange={e => setForm({ ...form, organization: e.target.value })} disabled={saving} /></label>
       <label>Planlanan tarih (isteğe bağlı)<input type="datetime-local" value={form.scheduled_at} onChange={e => setForm({ ...form, scheduled_at: e.target.value })} disabled={saving} /></label>
-      <small>Tarih, bu cihazın saat dilimine göre gösterilir.</small>
-      <div className="qb-events__actions"><button type="submit" disabled={saving || !form.title.trim()}>{saving ? 'Kaydediliyor…' : 'Kaydet'}</button>
+      <small className="qb-events__editor-note">Tarih, bu cihazın saat dilimine göre gösterilir.</small>
+      <div className="qb-events__actions qb-events__editor-actions"><button className="qb-events__save" type="submit" disabled={saving || !form.title.trim()}>{saving ? 'Kaydediliyor…' : 'Kaydet'}</button>
         <button type="button" disabled={saving} onClick={() => { setEditor(null); setError(''); }}>Vazgeç</button>
         {editor.id && <button type="button" disabled={saving} onClick={() => open(editor.id)}>Güncel Kaydı Aç</button>}</div>
     </form> : <>
