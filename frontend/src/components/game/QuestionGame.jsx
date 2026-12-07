@@ -21,9 +21,15 @@ export default function QuestionGame({ question, questionImage, questionImageAlt
     <div className="qb-display-question" style={styles.questionCard}>
       <h1>{question}</h1>
       <QuestionImage src={questionImage} alt={questionImageAlt} style={styles.questionImage} />
-      <div className="qb-display-question__timer" data-testid="game-timer" style={styles.timerCircle}>{timeLeft}</div>
+      <div className="qb-display-question__metrics">
+        <div className="qb-display-question__clock">
+          <span className="qb-display-question__clock-label">Kalan süre</span>
+          <div className="qb-display-question__timer" data-testid="game-timer" style={styles.timerCircle}>{timeLeft}</div>
+          <span className="qb-display-question__clock-label" aria-hidden="true">saniye</span>
+        </div>
+        <h3 className="qb-display-question__count">Cevaplayan: {answerCount} / {totalPlayers}</h3>
+      </div>
       <div className="qb-display-question__progress" style={styles.progressOuter}><div className="qb-display-question__progress-value" style={{ ...styles.progressInner, width: `${questionProgressPercent(timeLeft, questionDuration)}%` }} /></div>
-      <h3>Cevaplayan: {answerCount} / {totalPlayers}</h3>
     </div>
     {gameStage === "question" && !questionResult && (
       <section className="qb-display-options" aria-label="Cevap seçenekleri" style={styles.liveOptionsGrid}>
