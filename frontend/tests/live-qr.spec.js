@@ -51,6 +51,8 @@ for (const who of ["HOST", "DISPLAY"]) {
         expect(popupBounds.height).toBeLessThanOrEqual(viewport.height);
         await expect(dialog.getByRole("button", { name: "Kapat" })).toBeFocused();
         await page.keyboard.press("Tab");
+        await expect(dialog.getByRole("button", { name: "QR tam ekran" })).toBeFocused();
+        await page.keyboard.press("Tab");
         await expect(dialog.getByRole("button", { name: "Bağlantıyı kopyala" })).toBeFocused();
         await page.keyboard.press("Tab");
         await expect(dialog.getByRole("link", { name: "WhatsApp ile paylaş" })).toBeFocused();
@@ -67,8 +69,20 @@ for (const who of ["HOST", "DISPLAY"]) {
         await expect(dialog).not.toBeVisible();
         await expect(trigger).toBeFocused();
 
+        await trigger.click();
+        await dialog.getByRole("button", { name: "QR tam ekran" }).click();
+        await expect(dialog).toHaveClass(/qb-join-qr__dialog--large/);
+        const largeBounds = await dialog.boundingBox();
+        expect(largeBounds.width).toBeGreaterThanOrEqual(viewport.width - 2);
+        expect(largeBounds.height).toBeGreaterThanOrEqual(viewport.height - 2);
+        await expect(dialog.getByRole("link", { name: "Katılım bağlantısı", exact: true })).toHaveAttribute("href", joinUrl);
+        await expect(dialog.getByRole("img", { name: "Yarışmaya katılım QR kodu" })).toHaveJSProperty("width", 960);
+        await dialog.getByRole("button", { name: "Normal QR görünümü" }).click();
+        await expect(dialog).not.toHaveClass(/qb-join-qr__dialog--large/);
+        await dialog.getByRole("button", { name: "QR tam ekran" }).click();
         socket.send(JSON.stringify({ type: "question", question: "Popup clock check", options: ["A", "B"], index: 0, question_count: 2, time: 30 }));
         await expect(page.getByTestId("game-timer")).toHaveText("30");
+        await expect(dialog).not.toBeVisible();
         await trigger.click();
         await expect.poll(async () => Number(await page.getByTestId("game-timer").textContent())).toBeLessThan(30);
         await dialog.getByRole("button", { name: "Kapat" }).click();

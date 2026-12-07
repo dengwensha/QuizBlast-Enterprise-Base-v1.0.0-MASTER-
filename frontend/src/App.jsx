@@ -557,7 +557,7 @@ return (
         total={totalQuestions} isSnapshot={questionIsSnapshot} />
 
       {roomPin && (mode === "host" || mode === "display") && (
-        <JoinQrPopup roomPin={roomPin} joinUrl={`${APP_URL}?pin=${roomPin}`} players={visiblePlayers} />
+        <JoinQrPopup roomPin={roomPin} joinUrl={`${APP_URL}?pin=${roomPin}`} players={visiblePlayers} dismissOnStart={Boolean(question) || gameOver} />
       )}
 
       {mode === "host" && joined && (

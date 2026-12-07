@@ -136,3 +136,16 @@
 .qb-display-shell .qb-join-qr__dialog h2{color:#173575}
 .qb-display-shell .qb-join-qr__pin{font-weight:700;color:#173575}
 .qb-display-shell .qb-join-qr__pin strong{color:#1d4ed8;overflow-wrap:anywhere}
+
+/* R03-B: viewport-sized modal, independent of native fullscreen ownership. */
+.qb-join-qr__large{min-height:44px;padding:8px 16px;border:1px solid var(--qb-primary-200);border-radius:12px;background:var(--qb-primary-50);color:var(--qb-primary-700);font:inherit;font-weight:700;cursor:pointer}
+.qb-join-qr__large:focus-visible{outline:3px solid var(--qb-primary-500);outline-offset:4px}
+.qb-join-qr__dialog.qb-join-qr__dialog--large{position:fixed;inset:0;margin:0;width:100vw;height:100dvh;max-width:none;max-height:none;border-radius:0;padding:clamp(8px,1.5vw,24px)}
+.qb-join-qr__dialog--large h2{margin:4px 0;font-size:clamp(22px,3vw,36px)}
+.qb-join-qr__dialog--large .qb-join-qr__code{width:min(100%,960px,max(120px,calc(100dvh - 440px))) !important;margin:4px auto}
+.qb-join-qr__dialog--large .qb-join-qr__pin{margin:4px 0;font-size:clamp(28px,5vw,64px);line-height:1.1}
+.qb-join-qr__dialog--large .qb-join-qr__address{margin:4px 0;font-size:16px}
+@media(min-width:900px) and (min-height:600px){
+ .qb-join-qr__dialog--large .qb-join-qr__stage{grid-template-columns:minmax(0,1fr) minmax(0,min(960px,calc(100dvh - 360px))) minmax(0,1fr)}
+ .qb-join-qr__dialog--large .qb-join-qr__code{width:min(100%,960px,max(120px,calc(100dvh - 360px))) !important}
+}
