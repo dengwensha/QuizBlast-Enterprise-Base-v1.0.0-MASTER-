@@ -110,6 +110,7 @@ async def run():
         for socket in sockets:
             question = await event_of(socket, 'question')
             assert 'explanation' not in question
+        await asyncio.sleep(max(0, question['deadline_epoch'] - question['question_duration'] - time.time()) + .05)
         await ada.send(json.dumps({'type': 'answer', 'answer': 0}))
         board = await event_of(ada, 'leaderboard')
         score = dict(board['scores'])['Ada']

@@ -59,6 +59,9 @@ export function useGameSession({
   const [gameStage, setGameStage] = useState("lobby");
   const [timeLeft, setTimeLeft] = useState(0);
   const [questionDuration, setQuestionDuration] = useState(15);
+  const [preparationSeconds, setPreparationSeconds] = useState(null);
+  const authoritativeClockRef = useRef(false);
+  const durationRef = useRef(15);
   const questionDeadlineRef = useRef(null);
   const countdownPreviousRef = useRef(null);
   const [answered, setAnswered] = useState(false);
@@ -84,6 +87,8 @@ export function useGameSession({
     setGameStage("lobby");
     setTimeLeft(0);
     setQuestionDuration(15);
+    setPreparationSeconds(null);
+    authoritativeClockRef.current = false;
     questionDeadlineRef.current = null;
     countdownPreviousRef.current = null;
     setAnswered(false);
@@ -281,8 +286,11 @@ export function useGameSession({
         setAnswerStatus(data.answer_pending ? "pending" : null);
         setTotalQuestions(data.question_count || 0);
         setQuestionIsSnapshot(data.is_snapshot === true);
-        setQuestionDuration(Number.isFinite(data.question_duration) && data.question_duration > 0
-          ? data.question_duration : (data.is_snapshot !== true && Number.isFinite(data.time) && data.time > 0 ? data.time : 15));
+        const duration = Number.isFinite(data.question_duration) && data.question_duration > 0
+          ? data.question_duration : (data.is_snapshot !== true && Number.isFinite(data.time) && data.time > 0 ? data.time : 15);
+        setQuestionDuration(duration);
+        durationRef.current = duration;
+        authoritativeClockRef.current = Number.isFinite(data.preparation_remaining);
         // A monotonic local deadline anchored to the server's absolute deadline
         // prevents browser timer callbacks from accumulating drift.
         const localDeadline = !data.paused
@@ -292,8 +300,11 @@ export function useGameSession({
         const initialSeconds = localDeadline !== null
           ? remainingFromDeadline(localDeadline, performance.now())
           : Math.ceil(data.time);
-        countdownPreviousRef.current = initialSeconds;
-        setTimeLeft(initialSeconds);
+        const preparation = authoritativeClockRef.current ? (data.paused ? Math.ceil(data.preparation_remaining) : Math.max(0, initialSeconds - duration)) : null;
+        const answerSeconds = authoritativeClockRef.current ? Math.min(duration, initialSeconds) : initialSeconds;
+        setPreparationSeconds(preparation);
+        countdownPreviousRef.current = answerSeconds;
+        setTimeLeft(answerSeconds);
         setPaused(Boolean(data.paused));
         setAnswered(Boolean(data.answered));
         setGameOver(false);
@@ -313,13 +324,16 @@ export function useGameSession({
         questionDeadlineRef.current = null;
         countdownPreviousRef.current = null;
         setPaused(true);
-        setTimeLeft(Math.ceil(data.remaining));
+        const remaining = Math.ceil(data.remaining);
+        setPreparationSeconds(authoritativeClockRef.current ? Math.max(0, remaining - durationRef.current) : null);
+        setTimeLeft(authoritativeClockRef.current ? Math.min(durationRef.current, remaining) : remaining);
       }
 
       if (data.type === "question_result") {
         questionDeadlineRef.current = null;
         countdownPreviousRef.current = null;
         setTimeLeft(0);
+        setPreparationSeconds(authoritativeClockRef.current ? 0 : null);
         callbacksRef.current.onQuestionResult?.();
         setQuestionResult(data);
         setGameStage("result");
@@ -386,6 +400,7 @@ export function useGameSession({
       answered ||
       answerStatus === "pending" ||
       paused ||
+      preparationSeconds > 0 ||
       timeLeft <= 0
     ) {
       return;
@@ -408,7 +423,9 @@ export function useGameSession({
     const tick = () => {
       const deadline = questionDeadlineRef.current;
       if (deadline === null) return;
-      const next = remainingFromDeadline(deadline, performance.now());
+      const total = remainingFromDeadline(deadline, performance.now());
+      if (authoritativeClockRef.current) setPreparationSeconds(Math.max(0, total - durationRef.current));
+      const next = authoritativeClockRef.current ? Math.min(durationRef.current, total) : total;
       const previous = countdownPreviousRef.current;
       if (previous !== null && next < previous && next >= 1 && next <= 5) {
         callbacksRef.current.onCountdown?.();
@@ -480,6 +497,7 @@ export function useGameSession({
     gameStage,
     timeLeft,
     questionDuration,
+    preparationSeconds,
     answered,
     answerStatus,
     gameOver,

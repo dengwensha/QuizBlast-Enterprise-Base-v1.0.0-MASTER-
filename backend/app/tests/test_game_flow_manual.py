@@ -1,3 +1,4 @@
+import time
 """End-to-end game flow against a running backend on localhost:8000."""
 
 import asyncio
@@ -149,6 +150,10 @@ async def run_game_flow():
                 assert status == 409 and rejected['detail'] == 'leaderboard_not_revealed'
 
                 await player.send(json.dumps({'type': 'answer', 'answer': 0}))
+                early, _ = await receive_until(player, 'answer_status')
+                assert early['status'] == 'rejected', early
+                await asyncio.sleep(max(0, question['deadline_epoch'] - question['question_duration'] - time.time()) + .05)
+                await player.send(json.dumps({'type': 'answer', 'answer': 0}))
                 for socket in (host, player, display):
                     result, events = await receive_until(socket, 'question_result')
                     assert result['correct'] == 0 and result['stats'] == [1, 0, 0, 0]
@@ -213,6 +218,7 @@ async def run_game_flow():
                     assert question.get('is_snapshot', False) is False
                     assert 'explanation' not in question
 
+                await asyncio.sleep(max(0, question['deadline_epoch'] - question['question_duration'] - time.time()) + .05)
                 await player.send(json.dumps({'type': 'answer', 'answer': 1}))
                 for socket in (host, player, display):
                     result, events = await receive_until(socket, 'question_result')
@@ -270,8 +276,9 @@ async def run_game_flow():
             status, restarted = await asyncio.to_thread(post, f'/start-game/{pin}', None, token)
             assert status == 200 and restarted['status'] == 'started'
             for socket in (host, ada, bora):
-                await receive_until(socket, 'question')
+                question, _ = await receive_until(socket, 'question')
 
+            await asyncio.sleep(max(0, question['deadline_epoch'] - question['question_duration'] - time.time()) + .05)
             await ada.send(json.dumps({'type': 'answer', 'answer': 0}))
             for socket in (host, ada, bora):
                 result, events = await receive_until(socket, 'question_result')

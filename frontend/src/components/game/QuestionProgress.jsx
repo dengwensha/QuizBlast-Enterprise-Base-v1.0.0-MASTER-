@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import "./question-progress.css";
 
-export default function QuestionProgress({ active, index, total, isSnapshot }) {
+export default function QuestionProgress({ active, index, total, isSnapshot, preparationSeconds = null }) {
   const valid = Boolean(active) && Number.isInteger(index) && index >= 0;
   const seen = useRef(valid ? index : null);
   const [notice, setNotice] = useState(null);
@@ -10,7 +10,7 @@ export default function QuestionProgress({ active, index, total, isSnapshot }) {
   const position = hasTotal ? `${number} / ${total}` : `${number}`;
 
   useEffect(() => {
-    if (!valid) {
+    if (!valid || preparationSeconds !== null) {
       seen.current = null;
       setNotice(null);
       return;
@@ -21,7 +21,7 @@ export default function QuestionProgress({ active, index, total, isSnapshot }) {
     }
     seen.current = index;
     setNotice(isSnapshot ? null : { index });
-  }, [valid, index, isSnapshot]);
+  }, [valid, index, isSnapshot, preparationSeconds]);
 
   useEffect(() => {
     if (!notice) return;
@@ -36,7 +36,7 @@ export default function QuestionProgress({ active, index, total, isSnapshot }) {
       <span className="qb-question-progress__badge" role="note" aria-label="Soru ilerlemesi">
         Soru {position}
       </span>
-      {notice?.index === index && (
+      {preparationSeconds === null && notice?.index === index && (
         <div key={notice.index} className="qb-question-progress__notice" role="status" aria-label="Yeni soru" aria-live="polite">
           <span>Yeni soru</span>
           <strong>{position}</strong>

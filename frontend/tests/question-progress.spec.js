@@ -135,3 +135,25 @@ for (const who of ["HOST", "DISPLAY", "Ada"]) {
     });
   }
 }
+
+
+test("R03-D01 server clock separates preparation and answer time", async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem("quizblast_active_session", JSON.stringify({ who: "Ada", pin: "654321", instanceId: "e".repeat(32) })));
+  await page.route("**/api/**", route => route.fulfill({ json: { instance_id: "e".repeat(32) } }));
+  let socket;
+  await page.routeWebSocket("**/ws/**", ws => { socket = ws; ws.send(JSON.stringify({ type: "players", players: ["Ada"] })); });
+  await page.goto("http://localhost:5173");
+  await expect(page.getByRole("heading", { name: "PIN: 654321" })).toBeVisible();
+  await page.clock.install();
+  const now = 1000;
+  socket.send(JSON.stringify({ type: "question", question: "Clock boundary", options: ["A","B","C","D"], index: 0, question_count: 1, time: 30, question_duration: 30, preparation_remaining: 3, server_time_epoch: now, deadline_epoch: now + 33 }));
+  await expect(page.getByRole("status", { name: "Soru hazırlanıyor" })).toBeVisible();
+  await expect(page.getByTestId("game-timer")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "A", exact: true })).toHaveCount(0);
+  await page.clock.runFor(2000);
+  await expect(page.getByTestId("game-timer")).toHaveCount(0);
+  await page.clock.runFor(1150);
+  await expect(page.getByTestId("game-timer")).toHaveText("30");
+  await expect(page.getByText("Clock boundary")).toBeVisible();
+  await expect(page.getByRole("button", { name: "A", exact: true })).toBeEnabled();
+});

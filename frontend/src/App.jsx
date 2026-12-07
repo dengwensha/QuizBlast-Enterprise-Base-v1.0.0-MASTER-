@@ -147,6 +147,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
     gameStage,
     timeLeft,
     questionDuration,
+    preparationSeconds,
     answered,
     answerStatus,
     gameOver,
@@ -554,7 +555,7 @@ return (
       <h1>{mode === "display" ? "📺 QuizBlast Display" : "QuizBlast 🚀"}</h1>
       <h2>PIN: {roomPin}</h2>
       <QuestionProgress active={Boolean(question) && !gameOver} index={currentQuestionIndex}
-        total={totalQuestions} isSnapshot={questionIsSnapshot} />
+        total={totalQuestions} isSnapshot={questionIsSnapshot} preparationSeconds={preparationSeconds} />
 
       {roomPin && (mode === "host" || mode === "display") && (
         <JoinQrPopup roomPin={roomPin} joinUrl={`${APP_URL}?pin=${roomPin}`} players={visiblePlayers} dismissOnStart={Boolean(question) || gameOver} />
@@ -648,7 +649,14 @@ return (
         />
       )}
 
-      {question && (
+      {question && gameStage === 'question' && preparationSeconds > 0 && (
+        <div role="status" aria-label="Soru hazırlanıyor" style={styles.questionCard}>
+          <h1>Soru {currentQuestionIndex + 1} / {totalQuestions}</h1>
+          <p>{paused ? 'Hazırlık duraklatıldı' : 'Hazırlanın'}</p>
+          <strong style={{fontSize: 64}}>{preparationSeconds}</strong>
+        </div>
+      )}
+      {question && !(gameStage === 'question' && preparationSeconds > 0) && (
         <QuestionGame
           question={question}
           questionImage={questionImage}

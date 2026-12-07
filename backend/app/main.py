@@ -77,6 +77,8 @@ POLL_JOIN_WINDOW_SECONDS=read_positive_int(os.getenv('POLL_JOIN_WINDOW_SECONDS',
 POLL_JOIN_MAX_NEW_IDENTITIES=read_positive_int(os.getenv('POLL_JOIN_MAX_NEW_IDENTITIES','30'),'POLL_JOIN_MAX_NEW_IDENTITIES')
 poll_join_rate_limiter=SlidingWindowRateLimiter(POLL_JOIN_WINDOW_SECONDS)
 
+QUESTION_PREPARATION_SECONDS = 3
+
 QUIZ_ROOM_MAX_PLAYERS=read_positive_int(os.getenv('QUIZ_ROOM_MAX_PLAYERS','120'),'QUIZ_ROOM_MAX_PLAYERS')
 
 # PostgreSQL/libpq limits: these bound individual operations, not a whole
@@ -881,9 +883,7 @@ async def resume_game(
         db.commit()
     questions = get_room_questions(room_pin)
     q = questions[current_question_index[room_pin]]
-    question_start_time[room_pin] = time.time() - (
-        int(q['time'] or 15) - remaining_seconds[room_pin]
-    )
+    question_start_time[room_pin] = question_deadline[room_pin] - int(q['time'] or 15)
     for participant in tuple(rooms.get(room_pin, [])):
         await send_current_state(participant['socket'], room_pin, participant['name'])
     return {'status': 'resumed'}
@@ -1461,7 +1461,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                 question_deadline[room_pin]=record.deadline_epoch
                 db.commit()
             q=get_room_questions(room_pin)[current_question_index[room_pin]]
-            question_start_time[room_pin]=time.time()-(int(q['time'] or 15)-remaining_seconds[room_pin])
+            question_start_time[room_pin]=question_deadline[room_pin]-int(q['time'] or 15)
             for participant in tuple(rooms[room_pin]):
                 await send_current_state(participant['socket'],room_pin,participant['name'])
         else:
@@ -1542,15 +1542,18 @@ async def send_current_state(websocket,room_pin,player_name):
     if phase in {'question','result','leaderboard'} and idx<len(questions):
         q=questions[idx]
         deadline=question_deadline.get(room_pin)
-        time_left=max(0,deadline-time.time()) if deadline is not None else remaining_seconds.get(room_pin)
+        now=time.time()
+        time_left=max(0,deadline-now) if deadline is not None else remaining_seconds.get(room_pin)
+        duration=int(q['time'] or 15)
         if time_left is not None:
             await websocket.send_json({'type':'question','is_snapshot':True,'question':q['question'],
                 'image_url':q.get('image_url'),'image_alt_text':q.get('image_alt_text'),'options':q['options'],'index':idx,
                 'question_count':len(questions),
-                'time':time_left if phase=='question' else 0,
-                'question_duration':int(q['time'] or 15),
+                'time':min(duration,time_left) if phase=='question' else 0,
+                'question_duration':duration,
+                'preparation_remaining':max(0,time_left-duration) if phase=='question' else 0,
                 'deadline_epoch':deadline if phase=='question' else None,
-                'server_time_epoch':time.time(),
+                'server_time_epoch':now,
                 'paused':phase=='question' and deadline is None,
                 'answered':player_name in answered_players[room_pin],
                 'answer_pending':room_pin in pending_answers and pending_answers[room_pin]['name']==player_name})
@@ -1720,15 +1723,15 @@ async def send_question(room_pin):
     if idx>=len(questions): return
     q=questions[idx]
     question_time=int(q['time'] or 15)
-    started_at=time.time()
+    started_at=time.time()+QUESTION_PREPARATION_SECONDS
     persist_loop_transition(room_pin, (
         (answered_players, set()),
         (answer_stats_map, [0,0,0,0]),
         (question_start_time, started_at),
-        (remaining_seconds, question_time),
+        (remaining_seconds, question_time+QUESTION_PREPARATION_SECONDS),
         (question_deadline, started_at+question_time),
     ))
-    await safe_broadcast_json(room_pin, {'type':'question','question':q['question'],'image_url':q.get('image_url'),'image_alt_text':q.get('image_alt_text'),'options':q['options'],'index':idx,'question_count':len(questions),'time':q['time'],'question_duration':question_time,'deadline_epoch':question_deadline[room_pin],'server_time_epoch':time.time()})
+    await safe_broadcast_json(room_pin, {'type':'question','question':q['question'],'image_url':q.get('image_url'),'image_alt_text':q.get('image_alt_text'),'options':q['options'],'index':idx,'question_count':len(questions),'time':q['time'],'question_duration':question_time,'preparation_remaining':max(0,started_at-time.time()),'deadline_epoch':question_deadline[room_pin],'server_time_epoch':time.time()})
 
 
 async def safe_broadcast_json(room_pin, payload):
