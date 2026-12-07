@@ -295,6 +295,31 @@ class GameRecoveryTests(unittest.TestCase):
         self.assertEqual(client.get(path+'/'+'a'*32).status_code, 401)
         self.assertEqual(client.post(path+'/'+'a'*32, headers=owner).status_code, 405)
 
+    def test_standalone_report_cleanup_keeps_unexpired_snapshots(self):
+        from datetime import datetime, timezone, timedelta
+        from app import main as m
+        now = datetime.now(timezone.utc)
+        owner = f'report-cleanup-{uuid.uuid4().hex}@example.com'
+        expired, retained = uuid.uuid4().hex, uuid.uuid4().hex
+        try:
+            with m.db_session() as db:
+                for ident, expiry in ((expired, now-timedelta(seconds=2)),
+                                      (retained, now+timedelta(days=1))):
+                    db.add(m.QuizReport(id=ident, instance_id=uuid.uuid4().hex,
+                        pin='123456', host_email=owner, quiz_id=7, quiz_title='Cleanup',
+                        completed_at=expiry-timedelta(days=15), expires_at=expiry,
+                        ranking=[{'name':'Ada','score':100}]))
+                db.commit()
+            m.purge_closed_room_batches()
+            with m.db_session() as db:
+                self.assertIsNone(db.get(m.QuizReport, expired))
+                self.assertEqual(db.get(m.QuizReport, retained).ranking,
+                                 [{'name':'Ada','score':100}])
+        finally:
+            with m.db_session() as db:
+                db.query(m.QuizReport).filter_by(host_email=owner).delete()
+                db.commit()
+
     def test_transition_restores_score_and_answer_in_new_session(self):
         engine = create_engine('sqlite://')
         RecoveryBase.metadata.create_all(engine)

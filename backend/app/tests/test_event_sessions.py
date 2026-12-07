@@ -567,6 +567,13 @@ class EventSessionsAcceptance(unittest.TestCase):
         self.assertEqual(summary['steps'][1]['quiz_report']['status'], 'expired')
         self.assertIsNone(summary['steps'][1]['quiz_report']['participant_count'])
         self.assertEqual(summary['steps'][3]['quiz_report']['status'], 'available')
+        with main.db_session() as db:
+            self.assertEqual(db.query(main.QuizReport).filter_by(host_email=self.email).count(), 0)
+        main.purge_closed_room_batches()
+        summary = self.request(path=path+'/program-report')[1]
+        self.assertEqual(summary['completed_steps'], 4)
+        self.assertEqual(summary['steps'][1]['quiz_report']['status'], 'unavailable')
+        self.assertEqual(summary['steps'][3]['quiz_report']['status'], 'available')
         self.assertEqual(self.request(path=path)[1]['status'], 'completed')
         self.assertEqual(next(row for row in self.request()[1]['items']
                               if row['id'] == path.split('/')[-1])['status'], 'completed')

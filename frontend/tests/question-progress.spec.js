@@ -226,3 +226,70 @@ for (const who of ["HOST", "DISPLAY", "Ada"]) {
     await expect(page.getByText("Clock question 2")).toBeVisible();
   });
 }
+
+
+for (const who of ["HOST", "DISPLAY", "Ada"]) {
+  test(`R03-E03 ${who} final report authorization and refresh`, async ({ page }) => {
+    const instanceId = "e".repeat(32);
+    const reportId = "a".repeat(32);
+    const olderId = "b".repeat(32);
+    const pin = "654321";
+    const ranking = Array.from({length:12}, (_,i)=>({name:"Player "+(i+1),score:1200-i*100}));
+    const summary = {id:reportId,instance_id:instanceId,pin,quiz_id:7,quiz_title:"Latest quiz",completed_at:"2026-12-08T00:00:00Z",expires_at:"2026-12-23T00:00:00Z",participant_count:12};
+    const requests = [];
+    await page.addInitScript(({who, pin, instanceId})=>{
+      sessionStorage.setItem("quizblast_active_session", JSON.stringify({who,pin,instanceId}));
+      if(who==="HOST"){
+        const payload=btoa(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600}));
+        localStorage.setItem("quizblast_user",JSON.stringify({email:"host@example.com",token:`test.${payload}.test`}));
+      }
+    },{who,pin,instanceId});
+    await page.route("**/api/**", route=>{
+      const url=new URL(route.request().url());
+      if(url.pathname.includes("room-instance")) return route.fulfill({json:{instance_id:instanceId}});
+      if(url.pathname.endsWith("/host/quiz-reports")){
+        requests.push(url.searchParams.get("instance_id"));
+        expect(route.request().headers().authorization).toMatch(/^Bearer /);
+        return route.fulfill({json:{items:[summary,{...summary,id:olderId,quiz_title:"Older quiz",participant_count:1}],next_offset:null}});
+      }
+      if(url.pathname.endsWith("/host/quiz-reports/"+reportId)){
+        requests.push(reportId);
+        return route.fulfill({json:{...summary,ranking}});
+      }
+      if(url.pathname.endsWith("/host/quiz-reports/"+olderId)){
+        requests.push(olderId);
+        return route.fulfill({json:{...summary,id:olderId,quiz_title:"Older quiz",participant_count:1,ranking:[{name:"Earlier player",score:5}]}});
+      }
+      return route.fulfill({json:[]});
+    });
+    await page.routeWebSocket("**/ws/**",ws=>{
+      ws.send(JSON.stringify({type:"players",players:["HOST","DISPLAY","Ada"]}));
+      ws.send(JSON.stringify({type:"leaderboard",scores:ranking.map(row=>[row.name,row.score])}));
+      ws.send(JSON.stringify({type:"game_over"}));
+    });
+    await page.goto("http://localhost:5173");
+    await expect(page.getByRole("heading",{name:`PIN: ${pin}`})).toBeVisible();
+    const open=page.getByRole("button",{name:"Sonuç Raporu",exact:true});
+    if(who!=="HOST"){
+      await expect(page.locator(who==="DISPLAY" ? ".qb-final" : ".qb-player-final").first()).toBeVisible();
+      await expect(open).toHaveCount(0);
+      expect(requests).toEqual([]);
+      return;
+    }
+    await expect(open).toBeVisible();
+    await open.click();
+    const detail=page.getByRole("region",{name:"Tam sonuç raporu"});
+    await expect(detail.getByRole("heading",{name:"Latest quiz"})).toBeVisible();
+    await expect(detail.locator("tbody tr")).toHaveCount(12);
+    expect(requests.slice(0,2)).toEqual([instanceId,reportId]);
+    await page.getByRole("button",{name:"Raporu Aç"}).nth(1).click();
+    await expect(detail.getByRole("cell",{name:"Earlier player"})).toBeVisible();
+    await page.getByRole("button",{name:"Geri Dön"}).click();
+    await expect(open).toBeVisible();
+    await page.reload();
+    await expect(open).toBeVisible();
+    await open.click();
+    await expect(detail.locator("tbody tr")).toHaveCount(12);
+    expect(requests.slice(-2)).toEqual([instanceId,reportId]);
+  });
+}
