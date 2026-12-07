@@ -53,3 +53,30 @@
 .qb-agenda button{min-height:44px;border-radius:12px}
 .qb-agenda .qb-agenda__tools button{border-color:var(--qb-primary-200);color:var(--qb-primary-700)}
 @media(max-width:480px){.qb-agenda{padding:12px}.qb-agenda__step{padding:12px}.qb-agenda__tools button{flex:1 1 auto}}
+
+/* UI-FID-04C — Agenda presentation only; preserve order, upload, retention and save semantics. */
+.qb-agenda .qb-agenda__header{background:radial-gradient(ellipse at 100% 0%,#dbeafe,transparent 55%),linear-gradient(135deg,#fff,#eff6ff);border-color:#dbeafe;align-items:center}
+.qb-agenda .qb-agenda__eyebrow{font-size:.75rem;font-weight:750;letter-spacing:.1em;color:#1d4ed8;margin:0 0 6px}
+.qb-agenda form.qb-events__panel{width:100%;max-width:1000px;padding:clamp(16px,3vw,32px);background:#fff}
+.qb-agenda__intro{padding-bottom:16px;margin-bottom:20px;border-bottom:1px solid #dbeafe}
+.qb-agenda__intro h2{margin:6px 0 0;font-size:clamp(22px,3vw,30px);overflow-wrap:anywhere}
+.qb-agenda__section-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:24px 0 12px;padding-top:18px;border-top:1px solid #dbeafe}
+.qb-agenda__section-heading h2{margin:0;font-size:clamp(20px,2.5vw,26px)}
+.qb-agenda__section-heading span{color:#475569;font-size:.88rem;font-variant-numeric:tabular-nums}
+.qb-agenda__empty{padding:24px;border:1px dashed #93c5fd;border-radius:16px;background:#f8fbff;color:#334155;text-align:center}
+.qb-agenda__steps{position:relative;gap:18px;margin:16px 0}
+.qb-agenda__step{position:relative;box-sizing:border-box;padding:clamp(14px,2.5vw,24px);border-radius:18px;border-color:#dbeafe;border-inline-start-color:var(--agenda-accent)}
+.qb-agenda__step:not(:last-child)::after{content:"";position:absolute;bottom:-19px;inset-inline-start:24px;width:2px;height:18px;background:#93c5fd;pointer-events:none}
+.qb-agenda__step h3{display:flex;align-items:center;gap:10px;font-size:1.1rem}
+.qb-agenda__number{display:grid;place-items:center;min-width:38px;min-height:38px;box-sizing:border-box;background:#fff;color:var(--agenda-accent);border:1px solid currentColor;font-weight:750}
+.qb-agenda__kind{color:var(--agenda-accent);font-weight:750}
+.qb-agenda__step label{color:#173575}
+.qb-agenda__step input,.qb-agenda__step select{box-sizing:border-box;max-width:100%;min-width:0;background:#fff;border-color:#94a3b8}
+.qb-agenda__pdf{padding:16px;background:#fff;border-color:#93c5fd;overflow-wrap:anywhere}
+.qb-agenda .qb-agenda__tools button.qb-agenda__remove{background:#fff;color:#b91c1c;border-color:#fecaca}
+.qb-agenda__footer{gap:10px;border-color:#dbeafe}
+.qb-agenda .qb-agenda__footer button[type="button"]{background:#eff6ff;color:#1e40af;border-color:#bfdbfe}
+.qb-agenda .qb-agenda__footer button[type="submit"]{background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:700}
+.qb-agenda__preview{margin-top:24px;min-width:0;overflow-wrap:anywhere}
+.qb-agenda__preview img{max-width:100%;height:auto;object-fit:contain}
+@media(max-width:480px){.qb-agenda form.qb-events__panel{padding:14px}.qb-agenda__step{padding:12px}.qb-agenda__footer button[type="button"]{flex:1 1 auto}}

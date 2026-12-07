@@ -77,7 +77,7 @@ export default function EventAgenda({ token, eventId, onBack }) {
   };
 
   return <main className="qb-events qb-agenda">
-    <header className="qb-agenda__header"><div><h1>Etkinlik Programı</h1><p>Sunum, quiz ve araları etkinlik sırasına göre düzenle.</p></div><button disabled={busy} onClick={onBack}>Etkinliklere Dön</button></header>
+    <header className="qb-agenda__header"><div><p className="qb-events__eyebrow qb-agenda__eyebrow">QUIZBLAST EVENT STUDIO</p><h1>Etkinlik Programı</h1><p>Sunum, quiz ve araları etkinlik sırasına göre düzenle.</p></div><button disabled={busy} onClick={onBack}>Etkinliklere Dön</button></header>
     {error && <p role="alert">{error}</p>}
     {error && <button disabled={busy} onClick={() => {
       setBusy(true); setError(''); setSaved(false); setReload(value => value + 1);
@@ -85,7 +85,7 @@ export default function EventAgenda({ token, eventId, onBack }) {
     {saved && <p role="status">Program kaydedildi.</p>}
     {busy && !agenda && <p role="status">Program yükleniyor…</p>}
     {agenda && <form className="qb-events__panel" onSubmit={submit}>
-      <h2>{agenda.title}</h2>
+      <div className="qb-agenda__intro"><p className="qb-agenda__eyebrow">PROGRAM AYARLARI</p><h2>{agenda.title}</h2></div>
       <label>Etkinlik bittikten sonra sunumları saklamak istiyor musunuz?
         <select value={agenda.retention ?? ''} disabled={busy}
           onChange={e => { setAgenda({ ...agenda, retention: e.target.value || null }); setSaved(false); }}>
@@ -97,9 +97,10 @@ export default function EventAgenda({ token, eventId, onBack }) {
       <p>Tercihiniz programla birlikte kaydedilir. Otomatik silme henüz etkin değil.</p>
       {plannedQuizzes && <p>Canlı başlatmadan önce her quiz adımı için bir quiz seç.</p>}
       {plannedQuizzes && catalogError && <p role="alert">{catalogError}</p>}
-      {!steps.length && <p>Programa bir adım ekle.</p>}
+      <div className="qb-agenda__section-heading"><h2>Program akışı</h2><span>{steps.length} / 50 adım</span></div>
+      {!steps.length && <p className="qb-agenda__empty">Programa bir adım ekle.</p>}
       <ol className="qb-agenda__steps">{steps.map((step, index) => <li key={index} className="qb-agenda__step" data-kind={step.kind}>
-        <h3><span className="qb-agenda__number">{index + 1}.</span> {labels[step.kind]}</h3>
+        <h3><span className="qb-agenda__number">{index + 1}.</span>{" "}<span className="qb-agenda__kind">{labels[step.kind]}</span></h3>
         <label>{labels[step.kind]} başlığı
           <input required maxLength={160} disabled={busy} value={step.title}
             onChange={e => edit(steps.map((item, i) => i === index ? { ...item, title: e.target.value } : item))} />
@@ -135,7 +136,7 @@ export default function EventAgenda({ token, eventId, onBack }) {
         <div className="qb-events__actions qb-agenda__tools">
           <button type="button" aria-label={`${index + 1}. adımı yukarı taşı`} disabled={busy || !index} onClick={() => move(index, -1)}>Yukarı</button>
           <button type="button" aria-label={`${index + 1}. adımı aşağı taşı`} disabled={busy || index === steps.length - 1} onClick={() => move(index, 1)}>Aşağı</button>
-          <button type="button" aria-label={`${index + 1}. adımı kaldır`} disabled={busy} onClick={() => edit(steps.filter((_, i) => i !== index))}>Kaldır</button>
+          <button type="button" className="qb-agenda__remove" aria-label={`${index + 1}. adımı kaldır`} disabled={busy} onClick={() => edit(steps.filter((_, i) => i !== index))}>Kaldır</button>
         </div>
       </li>)}</ol>
       <div className="qb-events__actions qb-agenda__footer">
@@ -145,7 +146,7 @@ export default function EventAgenda({ token, eventId, onBack }) {
         <button type="submit" disabled={busy || steps.some(step => !step.title.trim())}>Programı Kaydet</button>
       </div>
     </form>}
-    {preview && <section className="qb-events__panel">
+    {preview && <section className="qb-events__panel qb-agenda__preview">
       <h2>Sunum Önizleme</h2>
       <SlideImage key={`${preview}:${page}`} token={token} path={`/${eventId}/decks/${preview}/${page}`} onCount={setCount} />
       <div className="qb-events__actions qb-agenda__tools"><button disabled={!page} onClick={() => setPage(page - 1)}>Önceki Slayt</button>
