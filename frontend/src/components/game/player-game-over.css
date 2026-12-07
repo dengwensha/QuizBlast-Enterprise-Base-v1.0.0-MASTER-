@@ -16,3 +16,28 @@
 .qb-player-game-over__podium span{font-variant-numeric:tabular-nums}
 .qb-player-game-over__board{border-color:var(--qb-card-outline);box-shadow:var(--qb-card-shadow)}
 .qb-player-game-over__row:first-child{background:#fff7df}
+
+/* UI-FID-02E: final presentation; preserve podium order, score text and finalLimit. */
+.qb-player-game-over{box-sizing:border-box;width:100%;padding:clamp(12px,3vw,24px);gap:14px}
+.qb-player-game-over__eyebrow{font-size:12px;color:#1d4ed8;font-weight:800;letter-spacing:.08em}
+.qb-player-game-over__title{margin:0;color:#173575;font-size:clamp(30px,7vw,54px);line-height:1.12}
+.qb-player-game-over__message{margin:0 0 8px;color:#475569;font-size:clamp(14px,3vw,17px)}
+.qb-player-game-over__podium .qb-card{min-width:0;display:grid;justify-items:center;gap:5px;padding:clamp(14px,3vw,24px);border-radius:22px}
+.qb-player-game-over__winner{background:linear-gradient(155deg,#fff,#fef3c7);border-color:#d6a735;color:#78350f}
+.qb-player-game-over__runner-ups .qb-card.qb-player-game-over__silver{background:linear-gradient(155deg,#fff,#e2e8f0);border-color:#94a3b8;color:#334155}
+.qb-player-game-over__runner-ups .qb-card.qb-player-game-over__bronze{background:linear-gradient(155deg,#fff,#ffedd5);border-color:#d5a17c;color:#783f1b}
+.qb-player-game-over__podium .qb-card>span:first-child{font-size:32px}
+.qb-player-game-over__place{font-size:12px;font-weight:750}
+.qb-player-game-over__podium strong{max-width:100%;min-width:0;overflow-wrap:anywhere;font-size:clamp(17px,4vw,24px)}
+.qb-player-game-over__podium-score{max-width:100%;overflow-wrap:anywhere;font-size:clamp(22px,5vw,32px);font-weight:800}
+.qb-player-game-over__unit{font-size:12px}
+.qb-player-game-over__board{min-width:0;padding:clamp(14px,3vw,24px);border-radius:24px;background:radial-gradient(ellipse at 95% 0%,#dbeafe,transparent 40%),#fff}
+.qb-player-game-over__board h2{font-size:clamp(20px,4vw,26px);letter-spacing:-.025em}
+.qb-player-game-over__row{min-width:0;background:#f8fafc;border-color:#dbeafe;border-radius:14px}
+.qb-player-game-over__row:first-child{background:#fffbeb;border-color:#fde68a}
+.qb-player-game-over__player{display:flex;align-items:center;gap:8px}
+.qb-player-game-over__rank{display:grid;place-items:center;min-width:32px;min-height:32px;padding:0 4px;box-sizing:border-box;flex-shrink:0;border-radius:9px;background:#dbeafe;color:#1e40af;font-variant-numeric:tabular-nums}
+.qb-player-game-over__row:first-child .qb-player-game-over__rank{background:#fde68a;color:#78350f}
+.qb-player-game-over__name{min-width:0;overflow-wrap:anywhere}
+.qb-player-game-over__row>span:last-child{font-size:clamp(15px,3vw,20px);color:#1d4ed8;max-width:45%;overflow-wrap:anywhere}
+@media(max-width:560px){.qb-player-game-over{margin:12px auto;padding:8px;gap:12px}.qb-player-game-over__runner-ups{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.qb-player-game-over__podium .qb-card{padding:12px 8px;border-radius:16px}.qb-player-game-over__row{padding:8px;gap:8px}.qb-player-game-over__player{gap:6px;font-size:14px}}
