@@ -271,7 +271,7 @@ for (const who of ["HOST", "DISPLAY", "Ada"]) {
     await expect(page.getByRole("heading",{name:`PIN: ${pin}`})).toBeVisible();
     const open=page.getByRole("button",{name:"Sonuç Raporu",exact:true});
     if(who!=="HOST"){
-      await expect(page.locator(who==="DISPLAY" ? ".qb-final" : ".qb-player-final").first()).toBeVisible();
+      await expect(who==="DISPLAY" ? page.locator(".qb-final") : page.getByRole("region", {name:"Oyun sonucu", exact:true})).toBeVisible();
       await expect(open).toHaveCount(0);
       expect(requests).toEqual([]);
       return;
