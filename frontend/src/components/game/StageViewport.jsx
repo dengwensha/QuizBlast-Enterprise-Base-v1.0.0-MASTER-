@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "./stage-viewport.css";
 
-export default function StageViewport({ enabled, header, children }) {
+export default function StageViewport({ enabled, header, children, fillContent = false }) {
   const rootRef = useRef(null);
   const viewportRef = useRef(null);
   const contentRef = useRef(null);
@@ -23,7 +23,7 @@ export default function StageViewport({ enabled, header, children }) {
   }, [enabled]);
 
   useLayoutEffect(() => {
-    if (!enabled || !fit) return;
+    if (!enabled || !fit || fillContent) return;
     let disposed = false;
     let frame;
     const measure = () => {
@@ -66,7 +66,7 @@ export default function StageViewport({ enabled, header, children }) {
       contentElement.removeEventListener("transitionend", schedule);
       window.removeEventListener("resize", schedule);
     };
-  }, [enabled, fit]);
+  }, [enabled, fit, fillContent]);
 
   const toggleFullscreen = async () => {
     setError("");
@@ -81,7 +81,7 @@ export default function StageViewport({ enabled, header, children }) {
   if (!enabled) return <>{header}{children}</>;
 
   return (
-    <div ref={rootRef} className={`qb-stage${fit ? " qb-stage--fit" : ""}`}>
+    <div ref={rootRef} className={`qb-stage${fit ? " qb-stage--fit" : ""}${fillContent ? " qb-stage--fill-content" : ""}`}>
       <div className="qb-stage__toolbar" role="group" aria-label="Ekran görünümü">
         <button type="button" aria-pressed={fit} onClick={() => setFit(current => !current)}>
           {fit ? "Normal görünüm" : "Ekrana sığdır"}
@@ -95,11 +95,11 @@ export default function StageViewport({ enabled, header, children }) {
       </div>
       {header}
       <div ref={viewportRef} className="qb-stage__viewport">
-        <div className="qb-stage__frame" style={fit ? {
+        <div className="qb-stage__frame" style={fit && !fillContent ? {
           width: metrics.naturalWidth * metrics.scale,
           height: metrics.height * metrics.scale,
         } : undefined}>
-          <div ref={contentRef} className="qb-stage__content" style={fit ? {
+          <div ref={contentRef} className="qb-stage__content" style={fit && !fillContent ? {
             width: metrics.width || "100%",
             transform: `scale(${metrics.scale})`,
           } : undefined}>

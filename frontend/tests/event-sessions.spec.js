@@ -167,3 +167,38 @@ test('EVENT-06 program Display follows slides, quiz and closing on one URL', asy
   await expect(page.getByRole('img', { name: 'Sunum slaytı' })).toBeVisible();
   await expect(page).toHaveURL(displayUrl);
 });
+
+
+for (const [width, height] of [[1920, 1080], [1280, 720], [390, 844]]) {
+  test(`R03-C02 presentation uses available display ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const live = { title: 'Presentation event', steps: [{ title: 'Slide show', kind: 'presentation' }], cursor: 0, view: 'step', revision: 1, page: 0, page_count: 2, quiz_display: null };
+    await page.route('**/api/events/display/program/state', route => route.fulfill({ json: live }));
+    await page.route('**/api/events/display/program/page/*', route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: live.page === 0 ? '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><rect width="1600" height="900" fill="blue"/></svg>' : '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1200"><rect width="900" height="1200" fill="blue"/></svg>',
+    }));
+    await page.goto('http://localhost:5173/#event-display=' + 'k'.repeat(43));
+    const image = page.getByRole('img', { name: 'Sunum slaytı' });
+    async function expectContained() {
+      await expect(image).toBeVisible();
+      await expect.poll(() => image.evaluate(node => {
+        const r = node.getBoundingClientRect();
+        const stage = node.closest('.qb-stage__viewport').getBoundingClientRect();
+        const ratio = Math.min(r.width / node.naturalWidth, r.height / node.naturalHeight);
+        return node.naturalWidth > 0 && getComputedStyle(node).objectFit === 'contain' &&
+          r.left >= stage.left - 1 && r.right <= stage.right + 1 && r.top >= stage.top - 1 && r.bottom <= stage.bottom + 1 &&
+          r.width >= stage.width * .9 && r.height >= stage.height * .65 && ratio > 0;
+      })).toBe(true);
+    }
+    await expectContained();
+    await page.getByRole('button', { name: 'Ekrana sığdır', exact: true }).click();
+    await expectContained();
+    Object.assign(live, { page: 1, revision: 2 });
+    await expect(page.getByText('Slayt 2 / 2')).toBeVisible();
+    await expect.poll(() => image.evaluate(node => node.naturalWidth)).toBe(900);
+    await expectContained();
+    await page.getByRole('button', { name: 'Normal görünüm' }).click();
+    await expectContained();
+  });
+}
