@@ -30,6 +30,7 @@ async function request(token, path = '', options = {}) {
       event_agenda_required: 'Önce etkinlik programını kaydet.',
       event_quiz_not_completed: 'Sonraki adıma geçmeden quizi tamamla.',
       event_run_transition_invalid: 'Bu işlem programın mevcut adımında kullanılamıyor.',
+      event_program_report_unavailable: 'Bu etkinlik için henüz program başlatılmadı.',
       event_report_unavailable: 'Bu oturum için final raporu bulunamadı.',
       event_report_expired: 'Raporun erişim süresi doldu.',
       event_session_locked: 'Oturum oluşturulduktan sonra quiz değiştirilemez.',
@@ -100,3 +101,5 @@ export const slideRemoteState = (key, id) => request(key, `/${id}/slide-remote/s
 export const moveRemoteSlide = (key, id, action, revision) => request(key, `/${id}/slide-remote/page`, {
   method: 'PUT', body: JSON.stringify({ action, revision }),
 });
+
+export const getEventProgramReportRequest = (token, id) => request(token, `/${id}/program-report`, { cache: 'no-store' });

@@ -545,6 +545,28 @@ class EventSessionsAcceptance(unittest.TestCase):
                 advance('complete')
                 advance('open')
         self.assertEqual((display()['view'], display()['cursor']), ('agenda', 4))
+        status, summary = self.request(path=path + '/program-report')
+        self.assertEqual(status, 200, summary)
+        self.assertEqual((summary['status'], summary['completed_steps'], summary['total_steps']),
+                         ('completed', 4, 4))
+        self.assertIsNotNone(summary['completed_at'])
+        self.assertEqual([step['kind'] for step in summary['steps']],
+                         ['presentation', 'quiz', 'break', 'quiz'])
+        self.assertTrue(all(step['status'] == 'completed' for step in summary['steps']))
+        quizzes = [step['quiz_report'] for step in summary['steps'] if step['kind'] == 'quiz']
+        self.assertEqual([quiz['participant_count'] for quiz in quizzes], [1, 1])
+        self.assertTrue(all(quiz['status'] == 'available' for quiz in quizzes))
+        self.assertNotIn('ranking', quizzes[0])
+        self.assertEqual(self.request(path=path+'/program-report', email=self.other)[0], 404)
+        self.assertEqual(self.request(path=path+'/program-report', anonymous=True)[0], 401)
+        with main.db_session() as db:
+            report = db.get(main.EventStepReport, a_session['instance_id'])
+            report.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            db.commit()
+        summary = self.request(path=path+'/program-report')[1]
+        self.assertEqual(summary['steps'][1]['quiz_report']['status'], 'expired')
+        self.assertIsNone(summary['steps'][1]['quiz_report']['participant_count'])
+        self.assertEqual(summary['steps'][3]['quiz_report']['status'], 'available')
         self.assertEqual(self.request(path=path)[1]['status'], 'completed')
         self.assertEqual(next(row for row in self.request()[1]['items']
                               if row['id'] == path.split('/')[-1])['status'], 'completed')

@@ -210,3 +210,28 @@ for (const [width, height] of [[1920, 1080], [1280, 720], [390, 844]]) {
     await expectContained();
   });
 }
+
+
+test('R03-E02 completed event general report links individual quiz results', async ({page})=>{
+  const id='a'.repeat(32), step='b'.repeat(32);
+  await page.addInitScript(()=>{const payload=btoa(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600}));localStorage.setItem('quizblast_user',JSON.stringify({email:'owner@test',token:'test.'+payload+'.test'}));});
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/events')return route.fulfill({json:{items:[{id,title:'Company event',status:'completed'}],has_more:false}});
+    if(path.endsWith('/program-report'))return route.fulfill({json:{event_id:id,event_title:'Company event',status:'completed',completed_steps:3,total_steps:3,steps:[{index:0,kind:'presentation',title:'Opening',status:'completed'},{index:1,kind:'quiz',title:'Team quiz',status:'completed',quiz_report:{status:'available',step_id:step,quiz_title:'Team quiz',participant_count:2}},{index:2,kind:'quiz',title:'Expired quiz',status:'completed',quiz_report:{status:'expired'}}]}});
+    if(path.endsWith('/steps/'+step+'/report'))return route.fulfill({json:{event_title:'Company event',quiz_title:'Team quiz',completed_at:'2026-12-08T00:00:00Z',expires_at:'2026-12-23T00:00:00Z',ranking:[{name:'Ada',score:100},{name:'Bora',score:50}]}});
+    return route.fulfill({json:[]});
+  });
+  await page.goto('http://localhost:5173');
+  await page.getByRole('button',{name:'Etkinliklerim',exact:true}).click();
+  await page.getByRole('button',{name:'Genel Etkinlik Raporu: Company event'}).click();
+  await expect(page.getByRole('heading',{name:'Genel Etkinlik Raporu'})).toBeVisible();
+  await expect(page.getByText('3 / 3 adım tamamlandı')).toBeVisible();
+  await expect(page.getByText('Raporun erişim süresi doldu.')).toBeVisible();
+  await page.getByRole('button',{name:'Quiz Raporu',exact:true}).click();
+  await expect(page.getByRole('cell',{name:'Ada'})).toBeVisible();
+  await page.getByRole('button',{name:'Oturuma Dön'}).click();
+  await expect(page.getByRole('heading',{name:'Genel Etkinlik Raporu'})).toBeVisible();
+  await page.getByRole('button',{name:'Geri Dön'}).click();
+  await expect(page.getByRole('heading',{name:'Etkinliklerim',exact:true})).toBeVisible();
+});

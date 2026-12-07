@@ -6,6 +6,8 @@ from hashlib import sha256
 from secrets import compare_digest, token_urlsafe
 from time import time
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, UploadFile
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy import update
 from sqlalchemy.orm import defer
 from app.schemas.events import SlideCommand, EventRunCommand, EventAgendaUpdate, EventQuizSelect, EventSessionCreate
@@ -422,6 +424,45 @@ def create_event_game_router(owner, session_factory, EventDraft, User,
                 question_count=db.query(builder.Question.id).filter_by(quiz_id=q.id).count())
                 for q in builder.eligible(db, email).order_by(builder.Quiz.id).all()]
             return result
+
+    @router.get('/{event_id}/program-report')
+    def get_program_report(event_id: UUID, owner_id: int = Depends(owner)):
+        with session_factory() as db:
+            row = event(db, event_id, owner_id)
+            run = db.get(Run, row.id)
+            if run is None:
+                raise HTTPException(404, detail='event_program_report_unavailable')
+            retention = db.get(Retention, row.id)
+            now = datetime.now(timezone.utc)
+            steps = []
+            for index, item in enumerate(identified_steps(row.id, run.steps)):
+                completed = index < run.cursor
+                status = 'completed' if completed else (
+                    'active' if index == run.cursor and run.view.startswith('step') else 'pending')
+                step = dict(index=index, step_id=item.get('step_id'), kind=item['kind'],
+                            title=item['title'], status=status)
+                if item['kind'] == 'quiz':
+                    scoped = item.get('quiz_id') is not None
+                    link = db.get(StepSession, (row.id, item['step_id'])) if scoped else db.get(EventSession, row.id)
+                    report = (db.get(StepReport, link.instance_id) if link else None) if scoped else db.get(Report, row.id)
+                    available = report is not None and report_utc(report.expires_at) > now
+                    step['quiz_report'] = dict(
+                        status='available' if available else 'expired' if report is not None else 'unavailable',
+                        step_id=item['step_id'] if scoped else None,
+                        quiz_title=report.quiz_title if available else None,
+                        participant_count=len(report.ranking) if available else None,
+                        completed_at=report_utc(report.completed_at) if available else None,
+                        expires_at=report_utc(report.expires_at) if available else None,
+                    )
+                steps.append(step)
+            return JSONResponse(jsonable_encoder(dict(
+                event_id=row.id, event_title=run.title,
+                scheduled_at=report_utc(row.scheduled_at) if row.scheduled_at else None,
+                status='completed' if run.cursor >= len(run.steps) else 'running',
+                completed_at=report_utc(retention.program_completed_at)
+                if retention and retention.program_completed_at else None,
+                completed_steps=min(run.cursor, len(run.steps)), total_steps=len(run.steps),
+                steps=steps)), headers={'Cache-Control': 'no-store'})
 
     @router.get('/{event_id}/report')
     def get_report(event_id: UUID, owner_id: int = Depends(owner)):

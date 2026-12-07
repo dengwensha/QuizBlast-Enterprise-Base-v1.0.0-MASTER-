@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { copyEvent, deleteEvent, getEvent, listEvents, saveEvent } from '../../services/eventService';
 import EventLive from './EventLive';
+import EventSummaryReport from './EventSummaryReport';
 import EventAgenda from './EventAgenda';
 import EventGameSetup from './EventGameSetup';
 import './event-studio.css';
@@ -36,6 +37,7 @@ export default function EventStudio({ user, initialLiveEvent, onBack, onOpenHost
     window.history.replaceState(state, '', window.location.href);
   }, [agendaEvent, user.email]);
   const [gameEvent, setGameEvent] = useState(null);
+  const [summaryEvent, setSummaryEvent] = useState(null);
   const [gameStep, setGameStep] = useState(null);
   const [items, setItems] = useState([]);
   const [offset, setOffset] = useState(0);
@@ -108,6 +110,7 @@ export default function EventStudio({ user, initialLiveEvent, onBack, onOpenHost
     } catch (e) { setError(e.message); }
     finally { savingRef.current = false; setSaving(false); }
   };
+  if (summaryEvent) return <EventSummaryReport token={user.token} eventId={summaryEvent} onBack={()=>{setSummaryEvent(null);load();}} />;
   if (agendaEvent) return <EventAgenda token={user.token} eventId={agendaEvent} onBack={() => { setAgendaEvent(null); load(); }} />;
   if (gameEvent) return <EventGameSetup user={user} eventId={gameEvent} step={gameStep} onBack={() => { setGameEvent(null); setGameStep(null); load(); }} onOpenHost={session => onOpenHost(session, liveEvent)} onOpenDisplay={onOpenDisplay} />;
   if (liveEvent) return <EventLive token={user.token} eventId={liveEvent}
@@ -139,6 +142,7 @@ export default function EventStudio({ user, initialLiveEvent, onBack, onOpenHost
           <div><small>Planlanan tarih</small><p>{row.scheduled_at ? new Date(row.scheduled_at).toLocaleString('tr-TR') : 'Tarih belirlenmedi'}</p></div></div>
           <div className="qb-events__card-actions"><button aria-label={`Quiz ve Oturum: ${row.title}`} onClick={() => setGameEvent(row.id)}>Quiz ve Oturum</button>
           <button className="qb-events__launch" disabled={saving} aria-label={`Canlı Etkinlik: ${row.title}`} onClick={() => setLiveEvent(row.id)}>Canlı Etkinlik</button>
+          {['running','completed'].includes(row.status) && <button disabled={saving} aria-label={`Genel Etkinlik Raporu: ${row.title}`} onClick={()=>setSummaryEvent(row.id)}>Genel Etkinlik Raporu</button>}
           <button disabled={saving} aria-label={`Program: ${row.title}`} onClick={() => setAgendaEvent(row.id)}>Program</button>
           <button disabled={saving} aria-label={`Kopyala: ${row.title}`} onClick={() => duplicate(row.id)}>Kopyala</button>
           <button aria-label={`Düzenle: ${row.title}`} onClick={() => open(row.id)}>Düzenle</button>

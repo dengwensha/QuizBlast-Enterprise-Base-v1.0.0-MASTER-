@@ -6,6 +6,7 @@ import './event-studio.css';
 import './event-live.css';
 import SlideImage from './SlideImage';
 import EventReport from './EventReport';
+import EventSummaryReport from './EventSummaryReport';
 import StageViewport from '../game/StageViewport';
 
 const labels = { presentation: 'Sunum', quiz: 'Quiz', break: 'Ara' };
@@ -81,6 +82,7 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
   const [data, setData] = useState(null);
   const [remote, setRemote] = useState(null);
   const [reportStep, setReportStep] = useState(null);
+  const [showSummary, setShowSummary] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -121,7 +123,7 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
   const command = action => perform(() => advanceEventLive(token, eventId, { action, revision: live.revision }));
   // Presentation remotes commonly emulate these four keyboard keys.
   useEffect(() => {
-    if (reportStep || automatic || live?.view !== 'step' ||
+    if (showSummary || reportStep || automatic || live?.view !== 'step' ||
         step?.kind !== 'presentation' || !live.page_count) return;
     function onKey(event) {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
@@ -136,6 +138,7 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
+  if (showSummary) return <EventSummaryReport token={token} eventId={eventId} onBack={()=>setShowSummary(false)} />;
   if (reportStep) return <EventReport token={token} eventId={eventId} stepId={reportStep} onBack={() => setReportStep(null)} />;
   return <StageViewport enabled><main className="qb-events qb-live qb-live--control">
     <header className="qb-live__header"><div><p className="qb-live__eyebrow">QUIZBLAST EVENT STUDIO · HOST</p><h1>Canlı Etkinlik</h1>{live?.title && <p>{live.title}</p>}</div><button disabled={busy} onClick={onBack}>Etkinliklere Dön</button></header>
@@ -170,6 +173,7 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
           {step?.kind === 'quiz' && <button className="qb-live__primary-action" disabled={busy} onClick={() => onQuiz(step)}>Quiz ve Oturuma Git</button>}
           <button className="qb-live__complete-action" disabled={busy} onClick={() => command('complete')}>Adımı Bitir ve Programa Dön</button>
         </>}
+        <button disabled={busy} onClick={()=>setShowSummary(true)}>Genel Etkinlik Raporu</button>
         <button className="qb-live__refresh-action" disabled={busy} onClick={() => perform(() => getEventLive(token, eventId))}>Güncel Durumu Yükle</button>
       </div>
     </div>}
