@@ -140,6 +140,48 @@ class GameRecoveryTests(unittest.TestCase):
         resume_question(room, now=700.0)
         self.assertEqual(room.deadline_epoch, 729.0)
 
+    def test_standalone_report_snapshot_survives_replay_close_and_purge(self):
+        from datetime import datetime, timezone, timedelta
+        from app.services.quiz_report_store import register_quiz_report_model, stage_quiz_report
+        from sqlalchemy.orm import declarative_base
+        ReportBase = declarative_base()
+        Report = register_quiz_report_model(ReportBase)
+        engine = create_engine('sqlite://')
+        RecoveryBase.metadata.create_all(engine)
+        ReportBase.metadata.create_all(engine)
+        now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+        with Session(engine) as db:
+            room = GameRoom(pin='100101', quiz_id=7, host_email='h@example.com',
+                            phase='leaderboard',
+                            identity=RoomIdentity(instance_id='a'*32))
+            db.add(room)
+            db.commit()
+            first = stage_quiz_report(db, Report, room, 'First title',
+                                      {'Ada': 250, 'Bora': 100, 'HOST': 999, 'DISPLAY': 999}, now)
+            persist_game_state(db, room.pin, phase='completed', index=1,
+                               scores={}, answered=set(), stats=[0,0,0,0])
+            first_id = first.id
+            self.assertIsNone(stage_quiz_report(db, Report, room, 'Retry', {'Ada': 0}, now))
+            self.assertEqual(db.query(Report).count(), 1)
+            room.phase = 'question'
+            db.commit()
+            second = stage_quiz_report(db, Report, room, 'Second title', {'Ada': 0}, now)
+            persist_game_state(db, room.pin, phase='completed', index=1,
+                               scores={}, answered=set(), stats=[0,0,0,0])
+            self.assertNotEqual(first_id, second.id)
+            room.phase = 'closed'
+            room.retention = ClosedRoomRetention(closed_at=0)
+            db.commit()
+            purge_expired_closed_rooms(db, now=CLOSED_ROOM_RETENTION_SECONDS)
+            db.commit()
+            self.assertIsNone(db.get(GameRoom, '100101'))
+            self.assertEqual(db.query(Report).count(), 2)
+            first = db.get(Report, first_id)
+            self.assertEqual(first.ranking, [{'name':'Ada','score':250}, {'name':'Bora','score':100}])
+            self.assertEqual(first.quiz_title, 'First title')
+            self.assertEqual(first.host_email, 'h@example.com')
+            self.assertEqual(first.expires_at.replace(tzinfo=timezone.utc), now+timedelta(days=15))
+
     def test_transition_restores_score_and_answer_in_new_session(self):
         engine = create_engine('sqlite://')
         RecoveryBase.metadata.create_all(engine)
@@ -592,6 +634,10 @@ class HostTransitionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             room = db.get(GameRoom, pin)
                             self.assertEqual(room.phase, target)
                             self.assertEqual(room.players[0].score, 100)
+                            reports = db.query(m.QuizReport).filter_by(instance_id=instance).all()
+                            self.assertEqual(len(reports), int(target == 'completed'))
+                            if reports:
+                                self.assertEqual(reports[0].ranking, [{'name':'Ada','score':100}])
                         expected = ['leaderboard','game_over'] if target=='completed' else ['game_stage']
                         self.assertEqual([call.args[1]['type'] for call in broadcast.await_args_list], expected)
                         if target=='completed':
@@ -603,6 +649,7 @@ class HostTransitionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                     with m.db_session() as db:
+                        db.query(m.QuizReport).filter_by(instance_id=instance).delete()
                         db.delete(db.get(GameRoom, pin))
                         db.commit()
 

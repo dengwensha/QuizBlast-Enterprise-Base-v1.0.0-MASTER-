@@ -23,6 +23,7 @@ from app.services.poll_schema import ensure_poll_display_digest
 from app.services.poll_import_store import register_poll_import_model
 from app.services.event_store import register_event_model, register_event_game_models, register_event_report_model, register_event_retention_model, register_event_agenda_model, register_event_run_model, register_event_deck_model, register_event_step_game_models
 from app.services.room_creation import RoomBuilder
+from app.services.quiz_report_store import register_quiz_report_model, stage_quiz_report
 from secrets import compare_digest
 from hmac import new as hmac_new
 from hashlib import sha256
@@ -165,6 +166,7 @@ class User(Base):
 EventDraft = register_event_model(Base)
 EventQuizSelection, EventGameSession = register_event_game_models(Base)
 EventReport = register_event_report_model(Base)
+QuizReport = register_quiz_report_model(Base)
 EventRetention = register_event_retention_model(Base)
 EventAgenda = register_event_agenda_model(Base)
 EventRun = register_event_run_model(Base)
@@ -291,6 +293,14 @@ def save_game(room_pin):
                         completed_at=completed, expires_at=completed + timedelta(days=15),
                         ranking=[dict(name=name, score=score) for name, score in ranking]))
                 break
+            else:
+                # A durable phase transition is the idempotency boundary.
+                # The lock also serializes report creation with room closure.
+                record = db.query(GameRoom).filter_by(pin=room_pin).with_for_update().one()
+                if record.phase != 'completed':
+                    quiz = db.get(Quiz, record.quiz_id)
+                    title = quiz.title if quiz is not None else f'Quiz #{record.quiz_id}'
+                    stage_quiz_report(db, QuizReport, record, title, scores[room_pin])
         persist_game_state(
             db, room_pin, phase=game_phase[room_pin],
             index=current_question_index[room_pin], scores=scores[room_pin],
@@ -341,7 +351,7 @@ def purge_closed_room_batches():
         with db_session() as db:
             count=purge_expired_closed_rooms(db)
             now = datetime.now(timezone.utc)
-            for report in (EventReport, EventStepReport):
+            for report in (EventReport, EventStepReport, QuizReport):
                 db.query(report).filter(report.expires_at <= now).delete(synchronize_session=False)
             db.commit()
         if count < 100:
