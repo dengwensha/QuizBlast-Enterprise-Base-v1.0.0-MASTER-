@@ -127,14 +127,14 @@ export default function EventStudio({ user, initialLiveEvent, onBack, onOpenHost
         <button type="button" disabled={saving} onClick={() => { setEditor(null); setError(''); }}>Vazgeç</button>
         {editor.id && <button type="button" disabled={saving} onClick={() => open(editor.id)}>Güncel Kaydı Aç</button>}</div>
     </form> : <>
-      <div className="qb-events__toolbar"><h2>Etkinlik listesi</h2><button onClick={() => open()} disabled={loading}>Etkinlik Oluştur</button></div>
+      <div className="qb-events__toolbar"><div><h2>Etkinlik listesi</h2><p className="qb-events__list-hint">Etkinliklerini planla ve canlı oturumlarını yönet.</p></div><button className="qb-events__create" onClick={() => open()} disabled={loading}><span aria-hidden="true">＋</span>{" "}Etkinlik Oluştur</button></div>
       {loading ? <p role="status">Etkinlikler yükleniyor…</p> : error ? <button onClick={load}>Tekrar Dene</button> : <>
-        {!items.length && <p>Henüz etkinlik taslağı yok.</p>}
+        {!items.length && <div className="qb-events__empty"><span aria-hidden="true" className="qb-events__empty-icon">▦</span><p>Henüz etkinlik taslağı yok.</p><small>Başlamak için Etkinlik Oluştur düğmesini kullan.</small></div>}
         <div className="qb-events__grid">{items.map(row => <article key={row.id} className="qb-events__panel qb-events__card">
-          <span className="qb-events__badge">{statusLabels[row.status] || row.status}</span><h2>{row.title}</h2>{row.organization && <p>{row.organization}</p>}
-          <p>{row.scheduled_at ? new Date(row.scheduled_at).toLocaleString('tr-TR') : 'Tarih belirlenmedi'}</p>
+          <div className="qb-events__card-top"><span className="qb-events__card-icon" aria-hidden="true">▦</span><span className="qb-events__badge" data-event-status={row.status}>{statusLabels[row.status] || row.status}</span></div><h2>{row.title}</h2><div className="qb-events__metadata">{row.organization && <div><small>Kurum</small><p>{row.organization}</p></div>}
+          <div><small>Planlanan tarih</small><p>{row.scheduled_at ? new Date(row.scheduled_at).toLocaleString('tr-TR') : 'Tarih belirlenmedi'}</p></div></div>
           <div className="qb-events__card-actions"><button aria-label={`Quiz ve Oturum: ${row.title}`} onClick={() => setGameEvent(row.id)}>Quiz ve Oturum</button>
-          <button disabled={saving} aria-label={`Canlı Etkinlik: ${row.title}`} onClick={() => setLiveEvent(row.id)}>Canlı Etkinlik</button>
+          <button className="qb-events__launch" disabled={saving} aria-label={`Canlı Etkinlik: ${row.title}`} onClick={() => setLiveEvent(row.id)}>Canlı Etkinlik</button>
           <button disabled={saving} aria-label={`Program: ${row.title}`} onClick={() => setAgendaEvent(row.id)}>Program</button>
           <button disabled={saving} aria-label={`Kopyala: ${row.title}`} onClick={() => duplicate(row.id)}>Kopyala</button>
           <button aria-label={`Düzenle: ${row.title}`} onClick={() => open(row.id)}>Düzenle</button>
