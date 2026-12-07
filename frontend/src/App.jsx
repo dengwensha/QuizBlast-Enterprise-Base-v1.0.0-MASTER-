@@ -7,6 +7,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import JoinQrPopup from "./components/game/JoinQrPopup";
 import StageViewport from "./components/game/StageViewport";
 import QuestionProgress from "./components/game/QuestionProgress";
+import QuestionPreparation from "./components/game/QuestionPreparation";
 import confetti from "canvas-confetti";
 
 import EventStudio from "./components/events/EventStudio";
@@ -555,7 +556,7 @@ return (
       <h1>{mode === "display" ? "📺 QuizBlast Display" : "QuizBlast 🚀"}</h1>
       <h2>PIN: {roomPin}</h2>
       <QuestionProgress active={Boolean(question) && !gameOver} index={currentQuestionIndex}
-        total={totalQuestions} isSnapshot={questionIsSnapshot} preparationSeconds={preparationSeconds} />
+        total={totalQuestions || selectedQuestions.length} isSnapshot={questionIsSnapshot} preparationSeconds={preparationSeconds} />
 
       {roomPin && (mode === "host" || mode === "display") && (
         <JoinQrPopup roomPin={roomPin} joinUrl={`${APP_URL}?pin=${roomPin}`} players={visiblePlayers} dismissOnStart={Boolean(question) || gameOver} />
@@ -650,11 +651,8 @@ return (
       )}
 
       {question && gameStage === 'question' && preparationSeconds > 0 && (
-        <div role="status" aria-label="Soru hazırlanıyor" style={styles.questionCard}>
-          <h1>Soru {currentQuestionIndex + 1} / {totalQuestions}</h1>
-          <p>{paused ? 'Hazırlık duraklatıldı' : 'Hazırlanın'}</p>
-          <strong style={{fontSize: 64}}>{preparationSeconds}</strong>
-        </div>
+        <QuestionPreparation index={currentQuestionIndex} total={totalQuestions || selectedQuestions.length}
+          remaining={preparationSeconds} paused={paused} />
       )}
       {question && !(gameStage === 'question' && preparationSeconds > 0) && (
         <QuestionGame
