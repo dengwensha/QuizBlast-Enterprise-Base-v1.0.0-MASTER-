@@ -79,3 +79,26 @@ for (const [name, heading] of [['Hemen Başlat', /Host Dashboard/], ['Etkinlik O
     await expect(page.locator('main.qb-home')).toHaveCount(0);
   });
 }
+
+for (const width of [320, 390, 768]) {
+  test('player entry fidelity: guest form at ' + width + 'px', async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(base);
+    await page.getByRole('button', { name: '🎮 PIN ile Üyeliksiz Katıl' }).click();
+    await expect(page.getByRole('heading', { name: 'Join Game' })).toBeVisible();
+    const pin = page.getByPlaceholder('Room PIN');
+    const name = page.getByPlaceholder('Name');
+    const join = page.getByRole('button', { name: 'Join', exact: true });
+    await expect(join).toBeDisabled();
+    await pin.fill('123456');
+    await expect(join).toBeDisabled();
+    await name.fill('Test Player');
+    await expect(join).toBeEnabled();
+    await name.fill('   ');
+    await expect(join).toBeDisabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
+    expect(await page.evaluate(() => localStorage.getItem('quizblast_user'))).toBeNull();
+    await page.getByRole('button', { name: 'Ana Menü' }).click();
+    await expect(page.getByPlaceholder('E-posta')).toBeVisible();
+  });
+}
