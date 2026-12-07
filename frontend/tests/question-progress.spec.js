@@ -167,3 +167,62 @@ test("R03-D01 server clock separates preparation and answer time", async ({ page
   await expect(page.getByText("Clock boundary")).toBeVisible();
   await expect(page.getByRole("button", { name: "A", exact: true })).toBeEnabled();
 });
+
+
+for (const who of ["HOST", "DISPLAY", "Ada"]) {
+  test(`R03-D03 ${who} preparation pause, snapshot reload and consecutive question`, async ({ page }) => {
+    const instanceId = "e".repeat(32);
+    await page.addInitScript(({ who, instanceId }) => {
+      sessionStorage.setItem("quizblast_active_session", JSON.stringify({ who, pin: "654321", instanceId }));
+      if (who === "HOST") {
+        const payload = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+        localStorage.setItem("quizblast_user", JSON.stringify({ email: "host@example.com", token: `test.${payload}.test` }));
+      }
+    }, { who, instanceId });
+    await page.route("**/api/**", route => route.fulfill({ json: route.request().url().includes("room-instance") ? { instance_id: instanceId } : [] }));
+    let socket, replay = null;
+    const message = (index, remaining, paused = false) => ({ type: "question", question: `Clock question ${index + 1}`, options: ["A","B","C","D"], index, question_count: 2, time: Math.min(30, remaining), question_duration: 30, preparation_remaining: Math.max(0, remaining - 30), server_time_epoch: 1000, deadline_epoch: paused ? null : 1000 + remaining, paused, is_snapshot: true });
+    await page.routeWebSocket("**/ws/**", ws => {
+      socket = ws;
+      ws.send(JSON.stringify({ type: "players", players: ["HOST","DISPLAY","Ada"] }));
+      if (replay) ws.send(JSON.stringify(replay));
+    });
+    await page.goto("http://localhost:5173");
+    await expect(page.getByRole("heading", { name: "PIN: 654321" })).toBeVisible();
+    await page.clock.install();
+    const send = data => socket.send(JSON.stringify(data));
+    const prep = page.getByTestId("preparation-timer");
+    const timer = page.getByTestId("game-timer");
+    const badge = page.getByRole("note", { name: "Soru ilerlemesi" });
+    send(message(0, 33));
+    await expect(prep).toHaveText("3");
+    send({ type: "game_paused", remaining: 31.75 });
+    await expect(prep).toHaveText("2");
+    await expect(page.getByText("Hazırlık duraklatıldı")).toBeVisible();
+    await page.clock.runFor(4000);
+    await expect(prep).toHaveText("2");
+    await expect(timer).toHaveCount(0);
+    replay = message(0, 31.75, true);
+    await page.reload();
+    await expect(prep).toHaveText("2");
+    await expect(badge).toHaveText("Soru 1 / 2");
+    send(message(0, 31.75));
+    await expect(page.getByText("Hazırlanın", { exact: true })).toBeVisible();
+    await page.clock.runFor(1900);
+    await expect(timer).toHaveText("30");
+    await expect(prep).toHaveCount(0);
+    replay = message(0, 24);
+    await page.reload();
+    await expect(timer).toHaveText("24");
+    await expect(prep).toHaveCount(0);
+    send({ type: "question_result", correct: 0, stats: [1,0,0,0] });
+    send(message(1, 33));
+    await expect(badge).toHaveText("Soru 2 / 2");
+    await expect(prep).toHaveText("3");
+    await expect(timer).toHaveCount(0);
+    await page.clock.runFor(3150);
+    await expect(timer).toHaveText("30");
+    await expect(prep).toHaveCount(0);
+    await expect(page.getByText("Clock question 2")).toBeVisible();
+  });
+}

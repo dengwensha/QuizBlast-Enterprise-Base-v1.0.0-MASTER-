@@ -128,8 +128,13 @@ async def run_game_flow():
                 status, started = await asyncio.to_thread(post, f'/start-game/{pin}', None, token)
                 assert status == 200 and started['status'] == 'started'
 
+                deadlines = []
                 for socket in (host, player, display):
                     question, events = await receive_until(socket, 'question')
+                    deadlines.append(question['deadline_epoch'])
+                    assert question['question_duration'] == 1
+                    assert 0 < question['preparation_remaining'] <= 3
+                    assert 3.5 < question['deadline_epoch'] - question['server_time_epoch'] <= 4
                     assert question['question'] == 'Two plus two?'
                     assert question.get('is_snapshot', False) is False
                     assert 'explanation' not in question
@@ -139,6 +144,7 @@ async def run_game_flow():
                         for event in events
                     )
 
+                assert len(set(deadlines)) == 1
                 status, rejected = await asyncio.to_thread(
                     post, f'/start-game/{pin}', None, token
                 )
@@ -152,6 +158,19 @@ async def run_game_flow():
                 await player.send(json.dumps({'type': 'answer', 'answer': 0}))
                 early, _ = await receive_until(player, 'answer_status')
                 assert early['status'] == 'rejected', early
+                status, paused = await asyncio.to_thread(post, f'/pause-game/{pin}', None, token)
+                assert status == 200 and 1 < paused['remaining'] <= 4, paused
+                await asyncio.sleep(.35)
+                status, resumed = await asyncio.to_thread(post, f'/resume-game/{pin}', None, token)
+                assert status == 200, resumed
+                resumed_deadlines = []
+                for socket in (host, player, display):
+                    question, _ = await receive_until(socket, 'question')
+                    assert question['is_snapshot'] is True and question['paused'] is False
+                    assert question['time'] == 1 and question['preparation_remaining'] > 0
+                    assert abs(question['deadline_epoch'] - question['server_time_epoch'] - paused['remaining']) < .5
+                    resumed_deadlines.append(question['deadline_epoch'])
+                assert len(set(resumed_deadlines)) == 1
                 await asyncio.sleep(max(0, question['deadline_epoch'] - question['question_duration'] - time.time()) + .05)
                 await player.send(json.dumps({'type': 'answer', 'answer': 0}))
                 for socket in (host, player, display):
@@ -164,7 +183,7 @@ async def run_game_flow():
                     )
                     assert any(
                         event.get('type') == 'leaderboard'
-                        and event['scores'][0][1] > 0
+                        and 100 <= event['scores'][0][1] <= 110
                         for event in events
                     )
 

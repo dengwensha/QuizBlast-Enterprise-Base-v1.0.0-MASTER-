@@ -120,6 +120,26 @@ class GameRecoveryTests(unittest.TestCase):
         resume_question(room, now=1000.0)
         self.assertEqual(room.deadline_epoch, 1007.0)
 
+    def test_preparation_checkpoint_restart_preserves_full_answer_window(self):
+        from app.services.answer_acceptance import answer_is_open
+        room = GameRoom(pin='654321', quiz_id=3, host_email='host@example.com',
+                        phase='question', remaining_seconds=33.0, deadline_epoch=133.0)
+        checkpoint_question(room, now=101.25)
+        freeze_after_restart(room)
+        self.assertEqual(room.remaining_seconds, 31.75)
+        self.assertIsNone(room.deadline_epoch)
+        resume_question(room, now=500.0)
+        self.assertEqual(room.deadline_epoch, 531.75)
+        start = room.deadline_epoch - 30
+        self.assertFalse(answer_is_open(start, 30, 501.74))
+        self.assertTrue(answer_is_open(start, 30, 501.75))
+        self.assertTrue(answer_is_open(start, 30, 531.75))
+        self.assertFalse(answer_is_open(start, 30, 531.76))
+        pause_question(room, now=502.75)
+        self.assertEqual(room.remaining_seconds, 29.0)
+        resume_question(room, now=700.0)
+        self.assertEqual(room.deadline_epoch, 729.0)
+
     def test_transition_restores_score_and_answer_in_new_session(self):
         engine = create_engine('sqlite://')
         RecoveryBase.metadata.create_all(engine)
