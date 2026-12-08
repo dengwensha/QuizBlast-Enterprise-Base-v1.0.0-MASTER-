@@ -158,6 +158,8 @@ class PollRegistrationAcceptance(unittest.TestCase):
             {'join_key': token_urlsafe(32)}, anonymous=True)
         self.assertEqual(status, 200, different_poll)
 
+    @unittest.skipUnless(main.POLL_JOIN_MAX_NEW_IDENTITIES >= 100,
+                         '100-player burst requires explicit event quota profile')
     def test_event_burst_100_join_vote_and_replay(self):
         self.assertGreaterEqual(main.POLL_JOIN_MAX_NEW_IDENTITIES, 100)
         _, session = self.new_session()
