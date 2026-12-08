@@ -241,7 +241,7 @@ jobs:
           docker compose run --rm --no-deps \
             -e POLL_JOIN_WINDOW_SECONDS=60 \
             -e POLL_JOIN_MAX_NEW_IDENTITIES=200 \
-            backend python -c 'import app.main as m; assert m.POLL_JOIN_MAX_NEW_IDENTITIES == 200 and m.POLL_JOIN_WINDOW_SECONDS == 60; import unittest; from app.tests.test_poll_registration import PollRegistrationAcceptance; suite = unittest.TestSuite([PollRegistrationAcceptance("test_new_identity_rate_limit_preserves_existing_rejoin")]); raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())'
+            backend python -c 'import app.main as m; assert m.POLL_JOIN_MAX_NEW_IDENTITIES == 200 and m.POLL_JOIN_WINDOW_SECONDS == 60; import unittest; from app.tests.test_poll_registration import PollRegistrationAcceptance; suite = unittest.TestSuite([PollRegistrationAcceptance("test_new_identity_rate_limit_preserves_existing_rejoin"), PollRegistrationAcceptance("test_event_burst_100_join_vote_and_replay")]); raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())'
 
       - name: Verify local Poll proxy IP trust configuration
         shell: bash

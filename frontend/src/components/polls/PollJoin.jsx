@@ -20,7 +20,19 @@ async function callApi(path, options) {
   }
   return data;
 }
+// Only replay safe reads and the stable-key join, never a fresh identity.
+async function callWithRetry(path, options, cancelled) {
+  for (let attempt = 0; ; attempt++) {
+    if (cancelled()) throw new Error('cancelled');
+    try { return await callApi(path, options); }
+    catch (error) {
+      if (error.status !== 503 || error.message !== 'poll_temporarily_unavailable' || attempt >= 2) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1000 + Math.random() * 500));
+    }
+  }
+}
 const messageFor = (error) => ({
+  poll_temporarily_unavailable: 'Anket şu anda yoğun. Biraz sonra tekrar deneyin.',
   poll_invite_not_found: 'Anket bağlantısı geçersiz veya anket kapalı.',
   poll_session_closed: 'Bu anket için oy verme sona erdi.',
   poll_vote_already_cast: 'Oyunuz kaydedildi; değiştiremezsiniz.',
@@ -56,9 +68,9 @@ export default function PollJoin({ invite }) {
         // On refresh, resume first; closed polls need not expose the public invitation.
         if (saved?.participant_token && saved?.session_id && saved?.poll) {
           try {
-            const state = await callApi('/poll-sessions/' + saved.session_id + '/me', {
+            const state = await callWithRetry('/poll-sessions/' + saved.session_id + '/me', {
               headers: { Authorization: 'Bearer ' + saved.participant_token },
-            });
+            }, () => cancelled);
             if (!cancelled) {
               setPoll(saved.poll);
               setParticipant(saved);
@@ -72,20 +84,21 @@ export default function PollJoin({ invite }) {
             return;
           }
         }
-        const publicPoll = await callApi('/poll-invites/' + invite);
+        const publicPoll = await callWithRetry('/poll-invites/' + invite, undefined, () => cancelled);
         if (cancelled) return;
         setPoll(publicPoll);
         // The idempotency key must exist before the first HTTP join call.
-        const joined = await callApi('/poll-invites/' + invite + '/join', {
+        const joined = await callWithRetry('/poll-invites/' + invite + '/join', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ join_key: saved.join_key }),
-        });
+        }, () => cancelled);
+        if (cancelled) return;
         const record = { ...saved, ...joined, poll: publicPoll };
         saveStored(invite, record);
-        const state = await callApi('/poll-sessions/' + record.session_id + '/me', {
+        const state = await callWithRetry('/poll-sessions/' + record.session_id + '/me', {
           headers: { Authorization: 'Bearer ' + record.participant_token },
-        });
+        }, () => cancelled);
         if (!cancelled) {
           setParticipant(record);
           setReceipt(state.vote);

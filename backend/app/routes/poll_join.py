@@ -11,7 +11,8 @@ from datetime import timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, InterfaceError, TimeoutError as PoolTimeoutError
+from anyio import CapacityLimiter, to_thread
 from app.services.poll_client_ip import poll_client_address
 
 
@@ -30,6 +31,16 @@ def create_poll_join_router(session_factory, User, PollDefinition, PollSession,
                             PollParticipant, PollVote, authenticate, secret_key,
                             join_limiter, max_new_joins_per_ip):
     router = APIRouter(tags=['polls'])
+    # Queue public Poll DB work before taking a worker thread or connection.
+    # Four slots leave headroom in the shared 5+10 pool for Quiz/Host work.
+    public_db_slots = CapacityLimiter(4)
+
+    async def run_public_db(operation, *args):
+        try:
+            return await to_thread.run_sync(operation, *args, limiter=public_db_slots)
+        except (OperationalError, InterfaceError, PoolTimeoutError):
+            raise HTTPException(503, detail='poll_temporarily_unavailable',
+                                headers={'Retry-After': '1'}) from None
 
     def owner(authorization: str | None = Header(default=None)):
         email = authenticate(authorization)
@@ -72,14 +83,20 @@ def create_poll_join_router(session_factory, User, PollDefinition, PollSession,
                         status=session.status, definition_revision=session.definition_revision)
 
     @router.get('/poll-invites/{invite}')
-    def public_poll(invite: str):
+    async def public_poll(invite: str):
+        return await run_public_db(_public_poll, invite)
+
+    def _public_poll(invite):
         with session_factory() as db:
             session, definition = get_invited_session(db, invite)
             return dict(session_id=session.id, question=definition.question,
                         options=definition.options, status=session.status)
 
     @router.post('/poll-invites/{invite}/join')
-    def join(invite: str, data: JoinRequest, request: Request):
+    async def join(invite: str, data: JoinRequest, request: Request):
+        return await run_public_db(_join, invite, data, request)
+
+    def _join(invite, data, request):
         with session_factory() as db:
             session, definition = get_invited_session(db, invite)
             # Never trust a nickname as the unique participant identity.
@@ -105,6 +122,11 @@ def create_poll_join_router(session_factory, User, PollDefinition, PollSession,
                     token_digest=token_digest)
                 db.add(participant)
                 try:
+                    db.flush()
+                    # Capture response before commit expires ORM objects and
+                    # would otherwise acquire a second connection.
+                    response = dict(participant_id=participant.id, session_id=session.id,
+                                    participant_token=participant_token)
                     db.commit()
                 except IntegrityError:
                     # Another request with the same key may have committed first.
@@ -114,7 +136,7 @@ def create_poll_join_router(session_factory, User, PollDefinition, PollSession,
                     if existing is None:
                         raise
                 else:
-                    existing = participant
+                    return response
             if not compare_digest(existing.token_digest, token_digest):
                 raise HTTPException(409, detail='poll_join_identity_conflict')
             return dict(participant_id=existing.id, session_id=session.id,
@@ -142,7 +164,10 @@ def create_poll_join_router(session_factory, User, PollDefinition, PollSession,
                     option_index=vote.option_index, accepted_at=accepted)
 
     @router.get('/poll-sessions/{session_id}/me')
-    def my_poll_state(session_id: UUID, authorization: str | None = Header(default=None)):
+    async def my_poll_state(session_id: UUID, authorization: str | None = Header(default=None)):
+        return await run_public_db(_my_poll_state, session_id, authorization)
+
+    def _my_poll_state(session_id, authorization):
         with session_factory() as db:
             participant = participant_for_token(db, session_id.hex, authorization)
             vote = db.query(PollVote).filter_by(
@@ -153,8 +178,11 @@ def create_poll_join_router(session_factory, User, PollDefinition, PollSession,
                         vote=vote_receipt(vote) if vote else None)
 
     @router.post('/poll-sessions/{session_id}/votes')
-    def submit_vote(session_id: UUID, data: VoteRequest,
+    async def submit_vote(session_id: UUID, data: VoteRequest,
                     authorization: str | None = Header(default=None)):
+        return await run_public_db(_submit_vote, session_id, data, authorization)
+
+    def _submit_vote(session_id, data, authorization):
         with session_factory() as db:
             # Serializes vote-vote and vote-close transitions in PostgreSQL.
             session = db.query(PollSession).filter_by(

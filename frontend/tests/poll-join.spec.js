@@ -63,3 +63,24 @@ test('POLL-01B-03 invalid invitation does not open quiz join', async ({ page }) 
   await expect(page.getByRole('alert')).toContainText('geçersiz');
   await expect(page.getByRole('heading', { name: 'Join Game' })).toHaveCount(0);
 });
+
+
+test('SR06-FIX03 temporary Poll join overload retries the identical key', async ({page}) => {
+  const invite = 'a'.repeat(43), sid = 'b'.repeat(32);
+  const keys = [];
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/join')) {
+      keys.push(route.request().postDataJSON().join_key);
+      if (keys.length === 1) return route.fulfill({status:503,json:{detail:'poll_temporarily_unavailable'}});
+      return route.fulfill({json:{participant_id:'p'.repeat(32),session_id:sid,participant_token:'t'.repeat(43)}});
+    }
+    if (path.endsWith('/me')) return route.fulfill({json:{status:'open',vote:null}});
+    return route.fulfill({json:{session_id:sid,question:'Retry poll',options:['A','B'],status:'open'}});
+  });
+  await page.goto('http://localhost:5173/?poll='+invite);
+  await expect(page.getByRole('radio',{name:'A',exact:true})).toBeEnabled();
+  expect(keys.length).toBe(2);
+  expect(new Set(keys).size).toBe(1);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

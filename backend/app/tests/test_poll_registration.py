@@ -53,6 +53,8 @@ class PollRegistrationAcceptance(unittest.TestCase):
                 main.PollDefinition.owner_id.in_(owners))]
             ids = [s.id for s in db.query(main.PollSession).filter(
                 main.PollSession.poll_id.in_(poll_ids))]
+            db.query(main.PollVote).filter(
+                main.PollVote.session_id.in_(ids)).delete(synchronize_session=False)
             db.query(main.PollParticipant).filter(
                 main.PollParticipant.session_id.in_(ids)).delete(synchronize_session=False)
             db.query(main.PollSession).filter(
@@ -155,6 +157,52 @@ class PollRegistrationAcceptance(unittest.TestCase):
             'POST', '/poll-invites/' + second['invite'] + '/join',
             {'join_key': token_urlsafe(32)}, anonymous=True)
         self.assertEqual(status, 200, different_poll)
+
+    def test_event_burst_100_join_vote_and_replay(self):
+        self.assertGreaterEqual(main.POLL_JOIN_MAX_NEW_IDENTITIES, 100)
+        _, session = self.new_session()
+        sid = session['session_id']
+        url = '/poll-invites/' + session['invite'] + '/join'
+        keys = [token_urlsafe(32) for _ in range(100)]
+
+        def burst(operation):
+            barrier = threading.Barrier(100)
+            def worker(i):
+                barrier.wait(timeout=10)
+                started = time.monotonic()
+                result = operation(i)
+                return result, (time.monotonic() - started) * 1000
+            with ThreadPoolExecutor(max_workers=100) as pool:
+                rows = list(pool.map(worker, range(100)))
+            return [row[0] for row in rows], sorted(row[1] for row in rows)[94]
+
+        joined, join_p95 = burst(lambda i: self.request(
+            'POST', url, {'join_key': keys[i]}, anonymous=True))
+        self.assertEqual([code for code, _ in joined], [200] * 100)
+        self.assertEqual(len({body['participant_id'] for _, body in joined}), 100)
+        self.assertEqual(len({body['participant_token'] for _, body in joined}), 100)
+        def vote(i):
+            token = joined[i][1]['participant_token']
+            req = Request(self.address + '/poll-sessions/' + sid + '/votes',
+                          method='POST', data=json.dumps({'option_index': i % 3}).encode(),
+                          headers={'Authorization': 'Bearer ' + token,
+                                   'Content-Type': 'application/json'})
+            try:
+                response = urlopen(req, timeout=20)
+            except HTTPError as error:
+                response = error
+            with response:
+                return response.code, json.loads(response.read())
+        voted, vote_p95 = burst(vote)
+        self.assertTrue(all(code in (200, 201) for code, _ in voted))
+        self.assertEqual(len({body['vote_id'] for _, body in voted}), 100)
+        self.assertEqual(self.request('POST', url, {'join_key': keys[0]}, anonymous=True), joined[0])
+        self.assertEqual(vote(0), voted[0])
+        code, results = self.request('GET', '/poll-sessions/' + sid + '/results')
+        self.assertEqual(code, 200)
+        self.assertEqual((results['registered_participants'], results['total_votes']), (100, 100))
+        self.assertEqual([option['votes'] for option in results['options']], [34, 33, 33])
+        print(f'PASS: Poll burst 100 joins and votes; join p95={join_p95:.1f} ms, vote p95={vote_p95:.1f} ms')
 
     def test_owner_boundary_invalid_invite_and_key(self):
         poll, session = self.new_session()
