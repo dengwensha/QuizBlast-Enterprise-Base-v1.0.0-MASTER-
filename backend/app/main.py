@@ -967,46 +967,44 @@ async def next_question(
     )
     if room_pin in pending_answers:
         raise HTTPException(503, detail='answer_persistence_pending')
-    if room_pin in pending_host_transitions:
-        raise HTTPException(503, detail='host_transition_pending')
 
     index = current_question_index.get(room_pin, 0)
-    if expected_index is not None and index == expected_index + 1 and game_phase.get(room_pin) == 'question':
-        return {'status': 'ok', 'question_index': index, 'already_advanced': True}
+    pending = pending_host_transitions.get(room_pin)
+    if pending is not None:
+        # Only the same advance may retry an outstanding absolute intent.
+        if not isinstance(pending, tuple) or pending[0] != 'next':
+            raise HTTPException(503, detail='host_transition_pending')
+        if expected_index is not None and expected_index != index:
+            raise HTTPException(409, detail='stale_question_transition')
+        await request_host_transition(room_pin, pending)
+        return next_transition_response(pending[1], pending[2])
+
+    if expected_index is not None and index == expected_index + 1:
+        phase = game_phase.get(room_pin)
+        if phase == 'question':
+            return {'status': 'ok', 'question_index': index, 'already_advanced': True}
+        if phase == 'completed':
+            return {'status': 'game_over', 'already_advanced': True}
     if expected_index is not None and expected_index != index:
         raise HTTPException(status_code=409, detail='stale_question_transition')
     if game_phase.get(room_pin) != 'leaderboard':
         raise HTTPException(status_code=409, detail='leaderboard_not_revealed')
     questions = get_room_questions(room_pin)
     next_index = next_question_index(
-        current_question_index.get(room_pin, 0),
-        len(questions),
-        waiting_next_question.get(room_pin, False),
+        index, len(questions), waiting_next_question.get(room_pin, False),
     )
     if next_index is None:
         raise HTTPException(status_code=409, detail='question_result_not_ready')
-    current_question_index[room_pin] = next_index
-    waiting_next_question[room_pin] = False
 
-    if current_question_index[room_pin] >= len(questions):
-        game_phase[room_pin] = 'completed'
-        remaining_seconds[room_pin] = None
-        question_deadline[room_pin] = None
-        save_game(room_pin)
-        await safe_broadcast_json(
-            room_pin,
-            {'type': 'game_over'},
-        )
+    target = 'completed' if next_index >= len(questions) else 'question'
+    await request_host_transition(room_pin, ('next', next_index, target))
+    return next_transition_response(next_index, target)
+
+
+def next_transition_response(index, target):
+    if target == 'completed':
         return {'status': 'game_over'}
-
-    game_phase[room_pin] = 'question'
-    remaining_seconds[room_pin] = None
-    question_deadline[room_pin] = None
-    save_game(room_pin)
-    return {
-        'status': 'ok',
-        'question_index': current_question_index[room_pin],
-    }
+    return {'status': 'ok', 'question_index': index}
 
 
 # Shared admission across both Quiz import endpoints, per backend process.
@@ -1604,9 +1602,13 @@ def persist_loop_transition(room_pin, updates):
 
 
 async def apply_pending_host_transition(room_pin):
-    target = pending_host_transitions[room_pin]
+    intent = pending_host_transitions[room_pin]
+    advance = isinstance(intent, tuple) and intent[0] == 'next'
+    target = intent[2] if advance else intent
     updates = [(game_phase, target)]
-    if target == 'completed':
+    if advance:
+        updates.append((current_question_index, intent[1]))
+    if advance or target == 'completed':
         updates.extend(((waiting_next_question, False), (question_start_time, None),
                         (remaining_seconds, None), (question_deadline, None)))
     # No await until durable save succeeds; on ambiguous commit retain the
@@ -1622,11 +1624,13 @@ async def apply_pending_host_transition(room_pin):
             'scores': sorted(scores[room_pin].items(), key=lambda x: x[1], reverse=True),
         })
         await safe_broadcast_json(room_pin, {'type': 'game_over'})
-    else:
+    elif target == 'leaderboard':
         await safe_broadcast_json(room_pin, {
             'type': 'game_stage', 'phase': 'leaderboard',
             'index': current_question_index[room_pin],
         })
+    # For an intermediate advance, the existing game loop publishes the
+    # next question only after its own durable preparation checkpoint.
 
 
 async def request_host_transition(room_pin, target):

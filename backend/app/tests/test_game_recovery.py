@@ -791,6 +791,118 @@ class HostTransitionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         db.delete(db.get(GameRoom, pin))
                         db.commit()
 
+    async def test_next_question_real_lock_and_lost_ack_preserve_reports(self):
+        import asyncio
+        from contextlib import ExitStack
+        from unittest.mock import AsyncMock, patch
+        from sqlalchemy import text
+        from sqlalchemy.exc import OperationalError
+        from fastapi import HTTPException
+        from app import main as m
+
+        for final in (False, True):
+            for lost_ack in (False, True):
+                with self.subTest(final=final, lost_ack=lost_ack):
+                    pin = str(100000 + uuid.uuid4().int % 900000)
+                    instance = uuid.uuid4().hex
+                    email = 'sr06-host@example.com'
+                    auth = 'Bearer ' + m.create_access_token({'sub': email})
+                    target = 'completed' if final else 'question'
+                    with m.db_session() as db:
+                        self.assertIsNone(db.get(GameRoom, pin))
+                        db.add(GameRoom(pin=pin, quiz_id=7, host_email=email,
+                                        phase='leaderboard', question_index=0,
+                                        identity=RoomIdentity(instance_id=instance),
+                                        players=[GamePlayer(name='Ada', token_hash='a'*64, score=100)]))
+                        db.commit()
+                    task = asyncio.create_task(asyncio.sleep(60))
+                    states = [(m.game_phase, 'leaderboard'), (m.current_question_index, 0),
+                              (m.question_start_time, None), (m.question_deadline, None),
+                              (m.remaining_seconds, 0), (m.waiting_next_question, True),
+                              (m.scores, {'Ada':100}), (m.answered_players, {'Ada'}),
+                              (m.answer_stats_map, [1,0,0,0]), (m.rooms, []),
+                              (m.room_host_map, email), (m.room_instance_map, instance),
+                              (m.game_tasks, task)]
+                    try:
+                        with ExitStack() as stack:
+                            for state, value in states:
+                                stack.enter_context(patch.dict(state, {pin:value}))
+                            stack.enter_context(patch.dict(m.pending_host_transitions, {}))
+                            stack.enter_context(patch.object(m, 'get_room_questions',
+                                                           return_value=[{}] * (1 if final else 2)))
+                            broadcast = stack.enter_context(patch.object(
+                                m, 'safe_broadcast_json', new_callable=AsyncMock))
+                            async def attempt():
+                                return await m.next_question(pin, expected_index=0, authorization=auth)
+
+                            if lost_ack:
+                                # Real transaction commits; inject an exception at
+                                # the acknowledgement boundary, not before writing.
+                                real_save = m.save_game
+                                def save_then_lose_ack(room_pin):
+                                    real_save(room_pin)
+                                    raise OperationalError(None, None, Exception('ack lost'))
+                                with patch.object(m, 'save_game', side_effect=save_then_lose_ack):
+                                    with self.assertRaises(HTTPException) as raised:
+                                        await attempt()
+                            else:
+                                with m.engine.connect() as blocker:
+                                    lock = blocker.begin()
+                                    blocker.execute(text('SELECT pin FROM game_rooms WHERE pin=:pin FOR UPDATE'), {'pin':pin})
+                                    try:
+                                        with self.assertRaises(HTTPException) as raised:
+                                            await attempt()
+                                    finally:
+                                        lock.rollback()
+                            self.assertEqual((raised.exception.status_code, raised.exception.detail),
+                                             (503, 'host_transition_pending'))
+                            for state, value in states:
+                                self.assertEqual(state[pin], value)
+                            self.assertEqual(m.pending_host_transitions[pin], ('next', 1, target))
+                            self.assertFalse(task.done())
+                            broadcast.assert_not_awaited()
+                            with m.db_session() as db:
+                                self.assertEqual(db.get(GameRoom, pin).phase,
+                                                 target if lost_ack else 'leaderboard')
+                                self.assertEqual(db.query(m.QuizReport).filter_by(instance_id=instance).count(),
+                                                 int(final and lost_ack))
+                            # Conflicting Host operations cannot consume the intent.
+                            with self.assertRaises(HTTPException) as blocked:
+                                await m.end_game(pin, authorization=auth)
+                            self.assertEqual(blocked.exception.status_code, 503)
+                            # Exercise automatic recovery and explicit retry paths.
+                            if lost_ack:
+                                self.assertEqual(await m.game_loop_step(pin), not final)
+                            result = await attempt()
+                            self.assertEqual(result['status'], 'game_over' if final else 'ok')
+                            self.assertNotIn(pin, m.pending_host_transitions)
+                            self.assertEqual(m.current_question_index[pin], 1)
+                            self.assertEqual(m.game_phase[pin], target)
+                            self.assertFalse(m.waiting_next_question[pin])
+                            with m.db_session() as db:
+                                room = db.get(GameRoom, pin)
+                                self.assertEqual((room.phase, room.question_index), (target, 1))
+                                self.assertEqual(room.players[0].score, 100)
+                                reports = db.query(m.QuizReport).filter_by(instance_id=instance).all()
+                                self.assertEqual(len(reports), int(final))
+                                if final:
+                                    self.assertEqual(reports[0].ranking, [{'name':'Ada','score':100}])
+                            self.assertEqual([call.args[1]['type'] for call in broadcast.await_args_list],
+                                             ['leaderboard','game_over'] if final else [])
+                            repeated = await attempt()
+                            self.assertTrue(repeated['already_advanced'])
+                            self.assertEqual(broadcast.await_count, 2 if final else 0)
+                            with m.db_session() as db:
+                                self.assertEqual(db.query(m.QuizReport).filter_by(instance_id=instance).count(),
+                                                 int(final))
+                    finally:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                        with m.db_session() as db:
+                            db.query(m.QuizReport).filter_by(instance_id=instance).delete()
+                            db.delete(db.get(GameRoom, pin))
+                            db.commit()
+
     async def test_lost_commit_ack_replayed_by_loop_before_other_transition(self):
         from contextlib import ExitStack
         from unittest.mock import AsyncMock, patch
