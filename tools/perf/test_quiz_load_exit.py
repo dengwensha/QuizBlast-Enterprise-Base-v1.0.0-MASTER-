@@ -7,6 +7,18 @@ import quiz_load
 
 
 class ExitContractTests(unittest.TestCase):
+    def test_answer_delay_respects_server_preparation(self):
+        for remaining in (0, 0.25, 1.8, 3.0):
+            with self.subTest(remaining=remaining):
+                self.assertAlmostEqual(quiz_load.answer_delay(
+                    {"preparation_remaining": remaining}), remaining + 0.3)
+        for invalid in (None, -1, True, "3", float("nan"), float("inf")):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(RuntimeError):
+                    quiz_load.answer_delay({"preparation_remaining": invalid})
+        with self.assertRaises(RuntimeError):
+            quiz_load.answer_delay({})
+
     def test_exit_contract(self):
         args = ["quiz_load.py", "--origin", "http://localhost:5173",
                 "--players", "1", "--questions", "1", "--isolated-test-confirmed",

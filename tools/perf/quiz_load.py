@@ -25,6 +25,16 @@ def p95(values):
     return sorted(values)[math.ceil(len(values) * .95) - 1]
 
 
+def answer_delay(event):
+    # Use the server's relative preparation interval rather than subtracting
+    # clocks on different hosts. Waiting the full reported remainder is
+    # conservative with respect to transport latency.
+    remaining = event.get("preparation_remaining")
+    require(type(remaining) in (int, float) and math.isfinite(remaining)
+            and remaining >= 0, "Invalid preparation interval")
+    return remaining + 0.3
+
+
 async def run(args):
     origin = urlsplit(args.origin)
     require(origin.scheme == "https" or (origin.scheme == "http" and origin.hostname in ("localhost", "127.0.0.1")), "Remote HTTPS required")
@@ -145,7 +155,7 @@ async def run(args):
                 if idx == 0 and player_index == -2:
                     question_seen.set()
                 if player:
-                    await asyncio.sleep(0.3)
+                    await asyncio.sleep(answer_delay(event))
                     name = names[player_index]
                     reconnect = player_index < args.reconnect_players
                     # Alternate before/after-answer recovery across identities and questions.

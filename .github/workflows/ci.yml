@@ -468,6 +468,62 @@ jobs:
           echo 'FAIL: backend did not recover through frontend proxy'
           exit 1
 
+      - name: Verify real Quiz load harness smoke (5 players x 2 questions)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Run the checked-out tool with the pinned backend dependencies.
+          # Both client and server share the same container/kernel clock.
+          # This is a protocol smoke test, not target-environment capacity evidence.
+          docker compose cp tools/perf/quiz_load.py backend:/tmp/qb-ci-quiz-load.py
+          docker compose exec -T backend python - <<'PY'
+          import json
+          import os
+          import secrets
+          import subprocess
+          import sys
+          from urllib.request import Request, urlopen
+          from uuid import uuid4
+
+          email = f'ci-load-{uuid4().hex}@example.com'
+          password = secrets.token_urlsafe(24)
+          origin = 'http://localhost:8000'
+          request = Request(origin + '/auth/register',
+                            data=json.dumps({'email': email, 'password': password}).encode(),
+                            headers={'Content-Type': 'application/json'}, method='POST')
+          with urlopen(request, timeout=15) as response:
+              assert response.status == 200
+              assert json.load(response)['status'] == 'registered'
+          result = subprocess.run([
+              sys.executable, '/tmp/qb-ci-quiz-load.py',
+              '--origin', origin, '--api-prefix', '',
+              '--players', '5', '--questions', '2', '--seconds', '10',
+              '--reconnect-players', '2', '--reconnect-mode', 'abort',
+              '--isolated-test-confirmed', '--clocks-synchronized',
+              '--clock-error-ms', '0',
+          ], env={**os.environ, 'QB_PERF_EMAIL': email, 'QB_PERF_PASSWORD': password},
+             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+          print(result.stdout, end='')
+          assert result.returncode == 0, 'Real Quiz load smoke failed'
+          metrics = [json.loads(line) for line in result.stdout.splitlines()
+                     if line.startswith('{')]
+          assert any(m.get('answers_counted') == 10
+                     and m.get('planned_reconnects') == 4
+                     and m.get('answered_reconnects') == 2
+                     and m.get('unexpected_disconnects') == 0 for m in metrics)
+          print('PASS: real Quiz smoke, 10 answers and 4 abrupt reconnects')
+          PY
+          # Reset only the disposable CI process-local auth limiter before
+          # the following real-server tests; do not change production limits.
+          docker compose restart backend
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://localhost:8001/ | grep -q '"status":"running"'; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+
       - name: Verify host player display game flow
         run: |
           docker compose exec -T backend \
