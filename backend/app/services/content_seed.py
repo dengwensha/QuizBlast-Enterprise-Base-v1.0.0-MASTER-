@@ -17,12 +17,33 @@ def load_initial_sets(path=CONTENT_FILE):
 
 
 def validate_initial_sets(data):
-    if data.get("collection_version") != 1 or data.get("language") != "tr":
+    return _validate_collection(data, version=1, titles=REQUIRED_TITLES, count=4, question_count=6)
+
+
+EDUCATION_FILE = CONTENT_FILE.with_name("education_english_pilot_v1.json")
+EDUCATION_METADATA = {
+    "ilkokul-3-ingilizce-renkler-sayilar": ("Temel İngilizce — Renkler ve Sayılar", "primary", 3, "Renkler ve Sayılar"),
+    "ortaokul-5-ingilizce-gunluk-ifadeler": ("İngilizce — Günlük İfadeler", "middle", 5, "Günlük İfadeler"),
+}
+
+
+def validate_education_sets(data):
+    summary = _validate_collection(data, version=2, titles={v[0] for v in EDUCATION_METADATA.values()}, count=2, question_count=10)
+    for item in data["sets"]:
+        expected = EDUCATION_METADATA.get(item["slug"])
+        if (expected is None or (item["title"], item.get("stage"), item.get("grade"), item.get("school_topic")) != expected
+                or item.get("collection") != "education" or item.get("subject") != "İngilizce"):
+            raise ValueError("invalid_education_metadata")
+    return summary
+
+
+def _validate_collection(data, *, version, titles, count, question_count):
+    if data.get("collection_version") != version or data.get("language") != "tr":
         raise ValueError("invalid_collection_version_or_language")
     sets = data.get("sets")
-    if not isinstance(sets, list) or len(sets) != 4:
-        raise ValueError("expected_four_sets")
-    if {s.get("title") for s in sets} != REQUIRED_TITLES:
+    if not isinstance(sets, list) or len(sets) != count:
+        raise ValueError("expected_four_sets" if version == 1 else "expected_two_sets")
+    if {s.get("title") for s in sets} != titles:
         raise ValueError("unexpected_set_titles")
     slugs = [s.get("slug") for s in sets]
     if any(not isinstance(s, str) or not s for s in slugs) or len(set(slugs)) != len(slugs):
@@ -35,8 +56,8 @@ def validate_initial_sets(data):
         if item.get("difficulty") not in VALID_DIFFICULTIES:
             raise ValueError(f"{item['slug']}:invalid_difficulty")
         questions = item.get("questions")
-        if not isinstance(questions, list) or len(questions) != 6:
-            raise ValueError(f"{item['slug']}:expected_six_questions")
+        if not isinstance(questions, list) or len(questions) != question_count:
+            raise ValueError(f"{item['slug']}:" + ("expected_six_questions" if version == 1 else "expected_ten_questions"))
         dto_rows = []
         for index, question in enumerate(questions, 1):
             opts = question.get("options")
@@ -67,7 +88,15 @@ def validate_initial_sets(data):
 
 def publish_initial_sets(db, data, Quiz, Question, PublishedQuizSet):
     """Stage all four sets in the caller's single transaction; caller commits."""
-    summary = validate_initial_sets(data)
+    return _publish_collection(db, data, Quiz, Question, PublishedQuizSet, validate_initial_sets)
+
+
+def publish_education_sets(db, data, Quiz, Question, PublishedQuizSet):
+    return _publish_collection(db, data, Quiz, Question, PublishedQuizSet, validate_education_sets)
+
+
+def _publish_collection(db, data, Quiz, Question, PublishedQuizSet, validate):
+    summary = validate(data)
     slugs = [s["slug"] for s in data["sets"]]
     # Never overwrite existing content, even if a set is still a draft.
     if db.query(PublishedQuizSet.id).filter(PublishedQuizSet.slug.in_(slugs)).first():
@@ -92,6 +121,8 @@ def publish_initial_sets(db, data, Quiz, Question, PublishedQuizSet):
             quiz_id=quiz.id, slug=item["slug"], description=item["description"],
             topic=item["topic"], audience=item["audience"],
             difficulty=item["difficulty"], version=1, is_published=True,
+            **({key: item[key] for key in ("collection", "stage", "grade", "subject", "school_topic")}
+               if item.get("collection") == "education" else {}),
         ))
     db.flush()
     return summary
