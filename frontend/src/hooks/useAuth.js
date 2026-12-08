@@ -52,10 +52,18 @@ export function useAuth() {
         return alert("Giriş başarısız");
       }
 
-      const savedSession = JSON.parse(sessionStorage.getItem("quizblast_active_session") || localStorage.getItem("quizblast_active_session") || "null");
-      const previousUser = JSON.parse(localStorage.getItem("quizblast_user") || "null");
-      if (savedSession?.who === "HOST" && previousUser?.email && previousUser.email !== data.email) {
-        return alert("Oyuna dönmek için aynı host hesabıyla giriş yap.");
+      // A successful login must not be blocked by another account's local
+      // recovery pointer. The server still enforces ownership of every room.
+      const readStored = (storage, key) => {
+        try { return JSON.parse(storage.getItem(key) || "null"); }
+        catch { return null; }
+      };
+      const previousUser = readStored(localStorage, "quizblast_user");
+      const savedSession = readStored(sessionStorage, "quizblast_active_session") ||
+        readStored(localStorage, "quizblast_active_session");
+      if (savedSession?.who === "HOST" && previousUser?.email !== data.email) {
+        sessionStorage.removeItem("quizblast_active_session");
+        localStorage.removeItem("quizblast_active_session");
       }
 
       const authenticatedUser = {

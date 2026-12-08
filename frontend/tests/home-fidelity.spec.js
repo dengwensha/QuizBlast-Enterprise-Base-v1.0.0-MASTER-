@@ -120,3 +120,47 @@ test('R03-E01C host report history shows complete persisted ranking', async ({pa
   await page.getByRole('button',{name:'Geri Dön'}).click();
   await expect(page.getByRole('heading',{name:/Host Dashboard/})).toBeVisible();
 });
+
+
+for (const sameOwner of [false, true]) {
+  test('R03-F01 expired Host session login '+(sameOwner?'same owner':'different owner'), async ({page})=>{
+    const pin='654321', instanceId='e'.repeat(32);
+    const email=sameOwner?'old@example.test':'new@example.test';
+    await page.addInitScript(({pin,instanceId})=>{
+      const expired=btoa(JSON.stringify({exp:Math.floor(Date.now()/1000)-60}));
+      localStorage.setItem('quizblast_user',JSON.stringify({email:'old@example.test',token:'test.'+expired+'.test'}));
+      const saved=JSON.stringify({who:'HOST',pin,instanceId});
+      sessionStorage.setItem('quizblast_active_session',saved);
+      localStorage.setItem('quizblast_active_session',saved);
+    },{pin,instanceId});
+    const requests=[], dialogs=[];
+    page.on('dialog',async dialog=>{dialogs.push(dialog.message());await dialog.dismiss();});
+    await page.route('**/api/**',route=>{
+      const path=new URL(route.request().url()).pathname;
+      requests.push({path,method:route.request().method()});
+      if(path.endsWith('/auth/login')){
+        return route.fulfill({json:{email,access_token:'test.'+btoa(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600}))+'.test'}});
+      }
+      if(path.includes('/room-instance/')) return route.fulfill({json:{instance_id:instanceId}});
+      return route.fulfill({json:[]});
+    });
+    await page.routeWebSocket('**/ws/**',ws=>{
+      ws.send(JSON.stringify({type:'players',players:['HOST','Ada']}));
+    });
+    await page.goto(base);
+    await page.getByPlaceholder('E-posta').fill(email);
+    await page.getByPlaceholder('Şifre').fill('test-password');
+    await page.getByRole('button',{name:'Giriş Yap',exact:true}).click();
+    if(sameOwner){
+      await expect(page.getByRole('heading',{name:'PIN: '+pin})).toBeVisible();
+      expect(requests.some(r=>r.path.includes('/room-instance/'))).toBe(true);
+    }else{
+      await expect(page.getByRole('heading',{name:/Host Dashboard|QuizBlast Enterprise/}).first()).toBeVisible();
+      expect(await page.evaluate(()=>[sessionStorage.getItem('quizblast_active_session'),localStorage.getItem('quizblast_active_session')])).toEqual([null,null]);
+      expect(requests.some(r=>r.path.includes('/room-instance/'))).toBe(false);
+    }
+    expect(dialogs).toEqual([]);
+    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('quizblast_user')).email)).toBe(email);
+    expect(requests.filter(r=>r.method!=='GET').map(r=>r.path)).toEqual(['/api/auth/login']);
+  });
+}
