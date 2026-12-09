@@ -26,6 +26,7 @@ async function request(token, path = '', options = {}) {
       event_pptx_invalid: 'PPTX dönüştürülemedi. Statik sunum kullanın (en fazla 10 MB ve 30 slayt).',
       event_pdf_invalid: 'PDF açılamadı veya dosya 10 MB, 30 sayfa ya da görsel boyutu sınırını aşıyor.',
       event_deck_limit: 'Etkinlik başına en fazla 12 sunum yüklenebilir.',
+      event_break_duration_invalid: 'Mola süresi yalnızca mola adımlarında kullanılabilir.',
       event_deck_invalid: 'Seçilen dosya bu sunum adımına bağlanamadı.',
       event_agenda_required: 'Önce etkinlik programını kaydet.',
       event_quiz_not_completed: 'Sonraki adıma geçmeden quizi tamamla.',

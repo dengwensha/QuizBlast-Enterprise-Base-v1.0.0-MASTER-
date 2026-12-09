@@ -119,6 +119,8 @@ def create_event_game_router(owner, session_factory, EventDraft, User,
                     quiz_ids.add(step.quiz_id)
                 if step.slide_seconds is not None and (step.kind != 'presentation' or not step.deck_id):
                     raise HTTPException(422, detail='event_slide_interval_invalid')
+                if step.break_seconds is not None and step.kind != 'break':
+                    raise HTTPException(422, detail='event_break_duration_invalid')
                 if step.deck_id:
                     deck = db.get(Deck, step.deck_id.hex)
                     if step.kind != 'presentation' or not deck or deck.event_id != row.id:
@@ -217,7 +219,13 @@ def create_event_game_router(owner, session_factory, EventDraft, User,
         hidden = {'deck_id', 'quiz_id'} if public else {'deck_id'}
         remote_enabled = (not public and run.view.startswith('step:') and
                           bool(run.steps[run.cursor].get('remote_digest')))
-        return dict(remote_enabled=remote_enabled, quiz_display=quiz_display, title=run.title,
+        active_break = run.steps[run.cursor] if run.view == 'step' and run.cursor < len(run.steps) else None
+        break_clock = None
+        if active_break and active_break['kind'] == 'break' and active_break.get('break_seconds') and 'opened_at' in active_break:
+            duration = active_break['break_seconds']
+            remaining = min(duration, max(0, active_break['opened_at'] + duration - time()))
+            break_clock = dict(duration_seconds=duration, remaining_seconds=remaining)
+        return dict(break_clock=break_clock, remote_enabled=remote_enabled, quiz_display=quiz_display, title=run.title,
                     steps=[{k: v for k, v in step.items() if k not in hidden and k not in {'opened_at', 'remote_digest'}} for step in run.steps],
                     cursor=run.cursor, view='step' if run.view.startswith('step') else run.view,
                     revision=run.revision, page=page, page_count=deck.page_count if deck else 0)
@@ -267,7 +275,8 @@ def create_event_game_router(owner, session_factory, EventDraft, User,
                 raise HTTPException(409, detail='event_revision_conflict')
             if data.action == 'open' and run.view == 'agenda' and run.cursor < len(run.steps):
                 step = run.steps[run.cursor]
-                if step.get('slide_seconds') and step.get('deck_id'):
+                if ((step.get('slide_seconds') and step.get('deck_id')) or
+                        (step['kind'] == 'break' and step.get('break_seconds'))):
                     # Replace the JSON list so SQLAlchemy persists the clock across restarts.
                     run.steps = [dict(item, opened_at=time()) if i == run.cursor else item
                                  for i, item in enumerate(run.steps)]

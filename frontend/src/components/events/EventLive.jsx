@@ -15,6 +15,17 @@ function StepTitle({ step }) {
   return <>{step.kind === 'break' && <span aria-hidden="true">☕{' '}</span>}{step.title}</>;
 }
 
+function BreakClock({ clock, nextTitle }) {
+  const remaining = Math.max(0, Math.ceil(clock.remaining_seconds));
+  const formatted = String(Math.floor(remaining / 60)).padStart(2, '0') + ':' + String(remaining % 60).padStart(2, '0');
+  return <div className="qb-live__break-clock">
+    <span className="qb-live__break-time" role="timer" aria-label="Kalan mola süresi">{formatted}</span>
+    <progress aria-label="Kalan mola oranı" value={remaining} max={clock.duration_seconds} />
+    <p>{remaining === 0 ? 'Mola süresi doldu. Etkinlik birazdan devam edecek.' : 'Kısa bir aranın ardından devam edeceğiz.'}</p>
+    {nextTitle && <p className="qb-live__break-next">Sıradaki etkinlik: <strong>{nextTitle}</strong></p>}
+  </div>;
+}
+
 function Program({ live, displayKey, onReport, display = false }) {
   const step = live.steps[live.cursor];
   const showing = live.view === 'step' && step;
@@ -26,7 +37,9 @@ function Program({ live, displayKey, onReport, display = false }) {
       <p className="qb-live__eyebrow">{showing ? labels[step.kind] : step ? 'Sıradaki adım' : 'Etkinlik sona erdi'}</p>
       <h2>{step ? (display && showing && step.kind === 'break' ? step.title : <StepTitle step={step} />) : 'Program tamamlandı'}</h2>
       {display && !step && <p className="qb-live__display-message">Katılımınız için teşekkür ederiz!</p>}
-      {display && showing && step.kind === 'break' && <p className="qb-live__display-message">Kısa bir ara veriyoruz.</p>}
+      {showing && step.kind === 'break' && live.break_clock &&
+        <BreakClock clock={live.break_clock} nextTitle={live.steps[live.cursor + 1]?.title} />}
+      {display && showing && step.kind === 'break' && !live.break_clock && <p className="qb-live__display-message">Kısa bir ara veriyoruz.</p>}
       {display && showing && step.kind === 'quiz' && <p className="qb-live__display-message">Quiz için hazırlanın.</p>}
       {total > 0 && <div className="qb-live__progress">
         <span>{completed} / {total} adım tamamlandı</span>
@@ -106,8 +119,9 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
   const step = live?.steps[live.cursor];
   const automatic = live?.view === 'step' && !!step?.slide_seconds;
   const playing = automatic && live.page + 1 < live.page_count;
+  const timedBreak = live?.view === 'step' && step?.kind === 'break' && Boolean(live.break_clock);
   useEffect(() => {
-    if ((!playing && !live?.remote_enabled) || busy) return;
+    if ((!playing && !live?.remote_enabled && !timedBreak) || busy) return;
     let active = true;
     let timer;
     async function refresh() {
@@ -119,7 +133,7 @@ export default function EventLive({ token, eventId, onBack, onQuiz }) {
     }
     timer = setTimeout(refresh, 1000);
     return () => { active = false; clearTimeout(timer); };
-  }, [playing, live?.remote_enabled, busy, token, eventId]);
+  }, [playing, timedBreak, live?.remote_enabled, busy, token, eventId]);
   const command = action => perform(() => advanceEventLive(token, eventId, { action, revision: live.revision }));
   // Presentation remotes commonly emulate these four keyboard keys.
   useEffect(() => {

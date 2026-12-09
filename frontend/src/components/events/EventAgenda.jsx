@@ -118,6 +118,17 @@ export default function EventAgenda({ token, eventId, onBack }) {
             </option>)}
           </select>
         </label>}
+        {step.kind === 'break' && <label>Mola süresi
+          <select disabled={busy} value={step.break_seconds ?? ''}
+            onChange={e => edit(steps.map((item, i) => i === index
+              ? { ...item, break_seconds: e.target.value ? Number(e.target.value) : null } : item))}>
+            <option value="">Süresiz / manuel</option>
+            {[1, 5, 10, 15, 20, 30, 45, 60].map(minutes =>
+              <option key={minutes} value={minutes * 60}>{minutes} dakika</option>)}
+            {step.break_seconds && ![60, 300, 600, 900, 1200, 1800, 2700, 3600].includes(step.break_seconds) &&
+              <option value={step.break_seconds}>{step.break_seconds} saniye</option>}
+          </select>
+        </label>}
         {step.kind === 'presentation' && <div className="qb-agenda__pdf">
           {step.deck_id && <label>Slayt geçişi
             <select disabled={busy} value={step.slide_seconds ?? ''}

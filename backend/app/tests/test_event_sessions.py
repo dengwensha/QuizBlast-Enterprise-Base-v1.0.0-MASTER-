@@ -301,6 +301,56 @@ class EventSessionsAcceptance(unittest.TestCase):
             self.assertIsNone(display['quiz_display'])
             self.assertEqual(self.request(path=path + '/live')[1]['live']['page'], expected)
 
+    def test_timed_break_persists_clock_and_waits_for_manual_completion(self):
+        path, state = self.event()
+        event_id = state['event']['id']
+        revision = state['event']['revision']
+        for invalid in [
+            dict(kind='quiz', title='Invalid', break_seconds=600),
+            dict(kind='break', title='Invalid', break_seconds=0),
+            dict(kind='break', title='Invalid', break_seconds=3601),
+            dict(kind='break', title='Invalid', break_seconds='600'),
+        ]:
+            self.assertEqual(self.request('PUT', path + '/agenda',
+                             dict(revision=revision, steps=[invalid]))[0], 422)
+        steps = [dict(kind='break', title='Coffee', break_seconds=600),
+                 dict(kind='break', title='Untimed')]
+        status, agenda = self.request('PUT', path + '/agenda', dict(revision=revision, steps=steps))
+        self.assertEqual(status, 200)
+        self.assertEqual(agenda['steps'][0]['break_seconds'], 600)
+        _, run = self.request('POST', path + '/live')
+        self.assertIsNone(run['live']['break_clock'])
+        _, opened = self.request('PUT', path + '/live', dict(revision=1, action='open'))
+        clock = opened['live']['break_clock']
+        self.assertEqual(clock['duration_seconds'], 600)
+        self.assertGreater(clock['remaining_seconds'], 595)
+        self.assertLessEqual(clock['remaining_seconds'], 600)
+        request = Request(self.address + '/events/display/program/state',
+                          headers={'Authorization': 'Bearer ' + opened['display_key']})
+        with main.db_session() as db:
+            persisted = db.get(main.EventRun, event_id)
+            self.assertIn('opened_at', persisted.steps[0])
+        for elapsed, lower, upper in [(120, 475, 480), (700, 0, 0)]:
+            with main.db_session() as db:
+                persisted = db.get(main.EventRun, event_id)
+                persisted.steps = [dict(persisted.steps[0], opened_at=time.time() - elapsed), persisted.steps[1]]
+                db.commit()
+            with urlopen(request, timeout=10) as response:
+                display = json.load(response)
+            host = self.request(path=path + '/live')[1]['live']
+            for snapshot in (display, host):
+                self.assertEqual((snapshot['cursor'], snapshot['view'], snapshot['revision']), (0, 'step', 2))
+                self.assertEqual(snapshot['break_clock']['duration_seconds'], 600)
+                self.assertGreaterEqual(snapshot['break_clock']['remaining_seconds'], lower)
+                self.assertLessEqual(snapshot['break_clock']['remaining_seconds'], upper)
+                self.assertNotIn('opened_at', snapshot['steps'][0])
+        self.assertEqual(self.request('PUT', path + '/live', dict(revision=2, action='next_page'))[0], 409)
+        _, completed = self.request('PUT', path + '/live', dict(revision=2, action='complete'))
+        self.assertEqual((completed['live']['cursor'], completed['live']['view']), (1, 'agenda'))
+        self.assertIsNone(completed['live']['break_clock'])
+        _, untimed = self.request('PUT', path + '/live', dict(revision=3, action='open'))
+        self.assertIsNone(untimed['live']['break_clock'])
+
     def test_live_agenda_display_and_transitions(self):
         path, _ = self.event()
         self.assertEqual(self.request('POST', path + '/live')[0], 409)

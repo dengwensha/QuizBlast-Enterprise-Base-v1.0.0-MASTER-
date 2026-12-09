@@ -296,3 +296,50 @@ test('G09-F04 uploaded presentation does not automatically open preview', async 
   await page.getByRole('button', { name: 'Önizlemeyi Kapat' }).click();
   await expect(page.getByRole('heading', { name: 'Sunum Önizleme' })).toHaveCount(0);
 });
+
+test('G09-F05 timed break follows server snapshots on Host and Display, including reload and zero', async ({ browser }) => {
+  const id = 'a'.repeat(32), key = 'k'.repeat(43);
+  const host = await browser.newPage(), display = await browser.newPage();
+  const live = { title: 'Break event', steps: [{ kind: 'break', title: 'Coffee', break_seconds: 600 }, {kind:'presentation',title:'Next presentation'}],
+    cursor: 0, view: 'step', revision: 2, page: 0, page_count: 0, break_clock: {duration_seconds:600,remaining_seconds:599} };
+  await host.addInitScript(() => {
+    const payload = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+    localStorage.setItem('quizblast_user', JSON.stringify({ email: 'owner@test', token: `test.${payload}.test` }));
+  });
+  let commands = 0;
+  try {
+    await host.route('**/api/**', route => {
+      const req = route.request(), path = new URL(req.url()).pathname;
+      if (path === '/api/events') return route.fulfill({json:{items:[{id,title:live.title,status:'running'}],has_more:false}});
+      if (path.endsWith('/live')) {
+        if (req.method() === 'PUT') {
+          expect(req.postDataJSON()).toEqual({action:'complete',revision:2});
+          commands++;
+          Object.assign(live,{cursor:1,view:'agenda',revision:3,break_clock:null});
+        }
+        return route.fulfill({json:{live,display_key:key}});
+      }
+      return route.fulfill({json:[]});
+    });
+    await display.route('**/api/events/display/program/state', route => route.fulfill({json:live}));
+    await host.goto('http://localhost:5173');
+    await host.getByRole('button',{name:'Etkinliklerim',exact:true}).click();
+    await host.getByRole('button',{name:'Canlı Etkinlik: Break event'}).click();
+    await display.goto('http://localhost:5173/#event-display='+key);
+    for (const page of [host,display]) {
+      await expect(page.getByRole('timer')).toHaveText('09:59');
+      await expect(page.getByText('Sıradaki etkinlik:',{exact:false})).toContainText('Next presentation');
+    }
+    live.break_clock.remaining_seconds=120;
+    await host.reload();
+    await display.reload();
+    for (const page of [host,display]) await expect(page.getByRole('timer')).toHaveText('02:00');
+    live.break_clock.remaining_seconds=0;
+    for (const page of [host,display]) await expect(page.getByRole('timer')).toHaveText('00:00');
+    expect(commands).toBe(0);
+    await host.getByRole('button',{name:'Adımı Bitir ve Programa Dön'}).click();
+    await expect(host.getByRole('timer')).toHaveCount(0);
+    await expect(display.getByRole('timer')).toHaveCount(0);
+    expect(commands).toBe(1);
+  } finally { await host.close(); await display.close(); }
+});

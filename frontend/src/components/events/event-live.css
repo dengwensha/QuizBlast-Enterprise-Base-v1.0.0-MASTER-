@@ -161,3 +161,12 @@
 
 /* G09-F04: long program titles remain readable in the Host summary. */
 .qb-live--control .qb-live__summary h2,.qb-live--control .qb-live__control-context{min-width:0;overflow-wrap:anywhere}
+
+/* G09-F05: server-driven break countdown, blue/white, no slide layout changes. */
+.qb-live__break-clock{display:grid;justify-items:center;gap:12px;margin:16px auto;text-align:center;min-width:0;color:#173575}
+.qb-live__break-time{font-size:clamp(48px,9vw,112px);font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+.qb-live__break-clock progress{width:min(85%,560px);height:12px;accent-color:#2563eb}
+.qb-live__break-clock p{overflow-wrap:anywhere;margin:0}
+.qb-live__break-next{font-size:clamp(16px,2vw,26px)}
+.qb-live--control .qb-live__break-time{font-size:clamp(40px,6vw,80px)}
+.qb-live--display .qb-live__program[data-display-kind="break"]:has(.qb-live__break-clock) .qb-live__summary{background:linear-gradient(135deg,#fff,#eff6ff);color:#173575}
