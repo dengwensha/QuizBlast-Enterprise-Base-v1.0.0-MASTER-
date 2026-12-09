@@ -12,6 +12,7 @@ async function mockHome(page) {
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() !== 'GET') return route.fulfill({ status: 405, json: {} });
+    if (path === '/api/release-features') return route.fulfill({ json: { poll_enabled: true } });
     if (path === '/api/events' || path === '/api/polls') return route.fulfill({ json: { items: [], has_more: false } });
     return route.fulfill({ json: [] });
   });
@@ -164,3 +165,19 @@ for (const sameOwner of [false, true]) {
     expect(requests.filter(r=>r.method!=='GET').map(r=>r.path)).toEqual(['/api/auth/login']);
   });
 }
+
+ test('G09-F06 disabled profile hides Poll and blocks every direct entry', async ({ page }) => {
+  await mockHome(page);
+  await page.route('**/api/release-features', route => route.fulfill({json:{poll_enabled:false}}));
+  await page.goto(base);
+  await expect(page.getByRole('navigation', {name:'QuizBlast ana menü'}).getByRole('button')).toHaveCount(6);
+  await expect(page.getByRole('button', {name:'Poll Studio'})).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Anketler',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Host Game'})).toBeVisible();
+  await expect(page.getByRole('button', {name:'Etkinliklerim'})).toBeVisible();
+  for (const suffix of ['/?poll-host=1','/?poll='+'a'.repeat(43),'/#poll-display='+'b'.repeat(32)+'&key='+'c'.repeat(43)]) {
+    await page.goto(base+suffix);
+    await page.reload();
+    await expect(page.getByRole('alert')).toHaveText('Anket modülü bu sürümde kullanılamıyor.');
+  }
+});

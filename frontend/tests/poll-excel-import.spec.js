@@ -13,6 +13,7 @@ test('POLL-01D-02 Host XLSX preview blocks invalid rows and commits only after v
   let imported = false;
   const id = 'f'.repeat(32);
   await page.route('**/api/**', async route => {
+    if (new URL(route.request().url()).pathname === '/api/release-features') return route.fulfill({json:{poll_enabled:true}});
     const req = route.request();
     const path = new URL(req.url()).pathname;
     const reply = (status, json) => route.fulfill({ status, json });
@@ -64,6 +65,7 @@ test('POLL-SR01-FIX04 network failure keeps verified preview and retry available
   page.on('pageerror', e => errors.push(e.message));
   let commitCount = 0;
   await page.route('**/api/**', async route => {
+    if (new URL(route.request().url()).pathname === '/api/release-features') return route.fulfill({json:{poll_enabled:true}});
     const req = route.request(), path = new URL(req.url()).pathname;
     if (path === '/api/polls') return route.fulfill({ json: { items: [], has_more: false } });
     if (path === '/api/polls/import/preview') return route.fulfill({ json: {

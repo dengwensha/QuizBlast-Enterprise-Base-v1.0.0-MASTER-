@@ -19,6 +19,7 @@ jobs:
     env:
       SECRET_KEY: ci-only-secret-not-for-production
       CORS_ORIGINS: http://localhost:5173
+      QB_POLL_ENABLED: '1'
 
     steps:
       - name: Check out repository
@@ -238,6 +239,9 @@ jobs:
           docker compose run --rm --no-deps -T \
             -v "${{ github.workspace }}/tools/perf:/ci-perf:ro" \
             backend python /ci-perf/test_quiz_load_exit.py
+
+      - name: Verify event profile disables all Poll API routes
+        run: docker compose run --rm --no-deps -T -e QB_POLL_ENABLED=0 backend python -m unittest app.tests.test_poll_disabled -v
 
       - name: Verify event Poll quota and bounded rejoin behavior
         shell: bash

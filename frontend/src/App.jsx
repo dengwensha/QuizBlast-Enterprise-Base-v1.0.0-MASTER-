@@ -50,15 +50,38 @@ import { useImportState } from "./hooks/useImportState";
 const isMobile = window.innerWidth < 700;
 
 export default function App() {
-  // Standalone poll invitation bypasses Quiz auth and WebSocket entirely.
-  const pollInvite = new URLSearchParams(window.location.search).get('poll');
-  if (pollInvite !== null) return <PollJoin invite={pollInvite} />;
-  if (new URLSearchParams(window.location.search).get('poll-host') === '1') return <PollHost />;
+  // Standalone Poll routes are gated before mounting any Poll component.
+  const query = new URLSearchParams(window.location.search);
+  const pollInvite = query.get('poll');
   const params = new URLSearchParams(window.location.hash.slice(1));
-  if (params.has('poll-display')) return <PollDisplay sessionId={params.get('poll-display')} accessKey={params.get('key')} />;
+  if (pollInvite !== null) return <PollGate><PollJoin invite={pollInvite} /></PollGate>;
+  if (query.get('poll-host') === '1') return <PollGate><PollHost /></PollGate>;
+  if (params.has('poll-display')) return <PollGate><PollDisplay sessionId={params.get('poll-display')} accessKey={params.get('key')} /></PollGate>;
   if (params.has('slide-remote')) return <SlideRemote id={params.get('slide-remote')} accessKeyValue={params.get('key')} />;
   const displayKey = new URLSearchParams(window.location.hash.slice(1)).get('event-display');
   return displayKey ? <EventLiveDisplay displayKey={displayKey} renderQuiz={room => <QuizBlastApp key={room.instance_id} programRoom={room} programDisplayKey={displayKey} />} /> : <QuizBlastApp />;
+}
+
+// Fail closed on missing, malformed or unavailable feature configuration.
+function usePollAvailability(active = true) {
+  const [enabled, setEnabled] = useState(null);
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    fetch(API + '/release-features', { cache: 'no-store', signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(value => { if (!controller.signal.aborted) setEnabled(value?.poll_enabled === true); })
+      .catch(() => { if (!controller.signal.aborted) setEnabled(false); });
+    return () => controller.abort();
+  }, [active]);
+  return enabled;
+}
+
+function PollGate({ children }) {
+  const enabled = usePollAvailability();
+  if (enabled === null) return <main><p role="status">Modül durumu kontrol ediliyor…</p></main>;
+  if (!enabled) return <main><h1>Poll Studio</h1><p role="alert">Anket modülü bu sürümde kullanılamıyor.</p><a href="/">Ana menü</a></main>;
+  return children;
 }
 
 // An explicit invitation targets a player room, not a previously saved role or PIN.
@@ -106,6 +129,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
       return Boolean(saved?.pin && saved?.who && saved?.instanceId);
     } catch { return false; }
   });
+  const pollEnabled = usePollAvailability(!mode && Boolean(user));
   const [hostRooms, setHostRooms] = useState([]);
   const [reportView, setReportView] = useState(null);
   const joinedRef = useRef(false);
@@ -440,7 +464,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
         <section className="qb-welcome__intro">
           <div className="qb-home__identity"><h1 className="qb-home__brand">QuizBlast</h1><span className="qb-home__edition">Enterprise</span></div>
           <h2>Bilgiyi eğlenceye,<br />etkinliği deneyime dönüştür.</h2>
-          <p>Yarışmalar, canlı anketler ve etkileşimli etkinlikler tek platformda.</p>
+          <p>Yarışmalar ve etkileşimli etkinlikler tek platformda.</p>
           <div className="qb-welcome__guest">
             <p>Yarışmaya katılmak için üyelik gerekmiyor.</p>
             <button type="button" className="qb-welcome__button qb-welcome__button--primary" onClick={()=>navigateMode('player')}>🎮 PIN ile Üyeliksiz Katıl</button>
@@ -469,7 +493,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
           </div>
           <nav className="qb-home__top-nav" aria-label="Üst navigasyon">
             <button type="button" onClick={()=>{navigateMode('host');loadQuizzes();}}>Yarışmalar</button>
-            <button type="button" onClick={()=>window.location.assign('/?poll-host=1')}>Anketler</button>
+            {pollEnabled === true && <button type="button" onClick={()=>window.location.assign('/?poll-host=1')}>Anketler</button>}
             <button type="button" onClick={()=>navigateMode('events')}>Etkinlikler</button>
           </nav>
           <div className="qb-home__profile">
@@ -482,7 +506,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
             <p className="qb-home__eyebrow">ETKİLEŞİMLİ ETKİNLİK PLATFORMU</p>
             <h2 id="qb-home-hero-title">QuizBlast <span>Enterprise</span></h2>
             <p className="qb-home__hero-tagline">Bilgiyi eğlenceye, etkinliği deneyime dönüştür.</p>
-            <p className="qb-home__subtitle">Yarışmalar, canlı anketler ve etkileşimli etkinlikler tek platformda.</p>
+            <p className="qb-home__subtitle">{pollEnabled === true ? "Yarışmalar, canlı anketler ve etkileşimli etkinlikler tek platformda." : "Yarışmalar ve etkileşimli etkinlikler tek platformda."}</p>
             <div className="qb-home__hero-actions">
               <button type="button" className="qb-home__cta qb-home__cta--primary" onClick={()=>{navigateMode('host');loadQuizzes();}}>Hemen Başlat <span aria-hidden="true">→</span></button>
               <button type="button" className="qb-home__cta" onClick={()=>navigateMode('events')}>Etkinlik Oluştur</button>
@@ -534,7 +558,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
         <h2 className="qb-home__section-title">Çalışma alanın</h2>
         <nav className="qb-home__grid qb-home__grid--modules" aria-label="QuizBlast ana menü">
           <button className="qb-home__module--quiz qb-home__action" aria-label="🎤 Host Game" onClick={()=>{navigateMode('host');loadQuizzes();}}><span aria-hidden="true" className="qb-home__icon"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" focusable="false"><path d="M17 7h14v15a7 7 0 0 1-14 0ZM17 11H9v5a9 9 0 0 0 9 9M31 11h8v5a9 9 0 0 1-9 9M24 29v10M15 40h18"/><path d="m24 11 2 4 4 .5-3 3 .7 4-3.7-2-3.7 2 .7-4-3-3 4-.5Z" fill="currentColor" stroke="none"/></svg></span><span>Host Game<small>Yarışma yönetimi</small></span><span className="qb-home__module-arrow" aria-hidden="true">→</span></button>
-          <button className="qb-home__module--poll qb-home__action qb-home__action--poll" aria-label="📊 Poll Studio" onClick={()=>window.location.assign('/?poll-host=1')}><span aria-hidden="true" className="qb-home__icon"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" focusable="false"><path d="M7 6v35h35"/><rect x="13" y="23" width="6" height="12" rx="2"/><rect x="24" y="13" width="6" height="22" rx="2"/><rect x="35" y="5" width="6" height="30" rx="2"/></svg></span><span>Poll Studio<small>Canlı anketler</small></span><span className="qb-home__module-arrow" aria-hidden="true">→</span></button>
+          {pollEnabled === true && <button className="qb-home__module--poll qb-home__action qb-home__action--poll" aria-label="📊 Poll Studio" onClick={()=>window.location.assign('/?poll-host=1')}><span aria-hidden="true" className="qb-home__icon"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" focusable="false"><path d="M7 6v35h35"/><rect x="13" y="23" width="6" height="12" rx="2"/><rect x="24" y="13" width="6" height="22" rx="2"/><rect x="35" y="5" width="6" height="30" rx="2"/></svg></span><span>Poll Studio<small>Canlı anketler</small></span><span className="qb-home__module-arrow" aria-hidden="true">→</span></button>}
           <button className="qb-home__module--event qb-home__action qb-home__action--event" aria-label="Etkinliklerim" onClick={()=>navigateMode('events')}><span aria-hidden="true" className="qb-home__icon"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" focusable="false"><rect x="5" y="7" width="38" height="35" rx="6"/><path d="M5 17h38M15 3v8M33 3v8M13 25h7m8 0h7M13 33h7m8 0h7"/></svg></span><span>Etkinliklerim<small>Event Studio</small></span><span className="qb-home__module-arrow" aria-hidden="true">→</span></button>
           <button className="qb-home__module--join qb-home__action" aria-label="🎮 Join Game" onClick={()=>navigateMode('player')}><span aria-hidden="true" className="qb-home__icon"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" focusable="false"><rect x="5" y="13" width="38" height="26" rx="10"/><path d="M12 26h12m-6-6v12M32 23h.1M37 29h.1"/></svg></span><span>Join Game<small>Yarışmaya katıl</small></span></button>
           <button className="qb-home__module--display qb-home__action" aria-label="📺 Display Screen" onClick={()=>navigateMode('display')}><span aria-hidden="true" className="qb-home__icon"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" focusable="false"><rect x="5" y="6" width="38" height="28" rx="4"/><path d="M24 34v8M15 42h18m-18-23 6 5 10-10"/></svg></span><span>Display Screen<small>Canlı gösterim</small></span></button>
@@ -543,7 +567,7 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
         </nav>
         <footer className="qb-home__benefits" aria-label="Platform özellikleri">
           <div><strong>Canlı yarışmalar</strong><span>PIN ile katılım</span></div>
-          <div><strong>Canlı anketler</strong><span>Anlık sonuçlar</span></div>
+          {pollEnabled === true && <div><strong>Canlı anketler</strong><span>Anlık sonuçlar</span></div>}
           <div><strong>Etkinlik yönetimi</strong><span>Program ve sunumlar</span></div>
           <div><strong>İçerik yönetimi</strong><span>Quiz ve soru setleri</span></div>
         </footer>

@@ -9,6 +9,7 @@ test('POLL-01C-03 display refresh, F5 and closed snapshot', async ({ page }) => 
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.route('**/api/**', async route => {
+    if (new URL(route.request().url()).pathname === '/api/release-features') return route.fulfill({json:{poll_enabled:true}});
     received.push({ url: route.request().url(), method: route.request().method(),
                     credential: route.request().headers().authorization });
     if (!route.request().url().includes('/poll-sessions/' + id + '/display-results') ||
@@ -42,7 +43,8 @@ test('POLL-01C-03 display refresh, F5 and closed snapshot', async ({ page }) => 
 
 test('POLL-01C-03 invalid display key rejects without calling API', async ({ page }) => {
   let calls = 0;
-  await page.route('**/api/**', async route => { calls += 1; await route.abort(); });
+  await page.route('**/api/**', async route => {
+    if (new URL(route.request().url()).pathname === '/api/release-features') return route.fulfill({json:{poll_enabled:true}}); calls += 1; await route.abort(); });
   await page.goto('http://localhost:5173/#poll-display=bad&key=bad');
   await expect(page.getByRole('alert')).toHaveText('Display bağlantısı geçersiz.');
   expect(calls).toBe(0);

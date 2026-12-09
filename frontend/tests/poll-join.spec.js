@@ -11,6 +11,7 @@ test('POLL-01B-03 mobile join, double vote and F5 preserve identity', async ({ b
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/**', async route => {
+    if (new URL(route.request().url()).pathname === '/api/release-features') return route.fulfill({json:{poll_enabled:true}});
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
@@ -69,6 +70,7 @@ test('SR06-FIX03 temporary Poll join overload retries the identical key', async 
   const invite = 'a'.repeat(43), sid = 'b'.repeat(32);
   const keys = [];
   await page.route('**/api/**', route => {
+    if (new URL(route.request().url()).pathname === '/api/release-features') return route.fulfill({json:{poll_enabled:true}});
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/join')) {
       keys.push(route.request().postDataJSON().join_key);

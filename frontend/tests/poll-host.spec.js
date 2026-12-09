@@ -15,6 +15,7 @@ test('POLL-01C-02 host creates poll, sees owner aggregates, reloads and closes',
   const pollId = 'a'.repeat(32), sessionId = 'b'.repeat(32), invite = 'c'.repeat(43);
   let createdPoll = null, currentStatus = 'open', voteTotal = 0, resultsReads = 0;
   await page.route('**/api/**', async route => {
+    if (new URL(route.request().url()).pathname === '/api/release-features') return route.fulfill({json:{poll_enabled:true}});
     const req = route.request(), url = new URL(req.url()), path = url.pathname;
     const data = req.postData() ? req.postDataJSON() : null;
     const respond = (status, json) => route.fulfill({ status, json });
