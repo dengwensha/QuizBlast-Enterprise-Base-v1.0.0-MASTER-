@@ -59,8 +59,15 @@ for (const who of ["HOST", "DISPLAY"]) {
         await page.keyboard.press("Tab");
         await expect(dialog.getByRole("link", { name: "E-posta ile paylaş" })).toBeFocused();
         await page.keyboard.press("Tab");
-        const lastControl = link;
+        const start = dialog.getByRole("button", { name: "Oyunu Başlat", exact: true });
+        const lastControl = who === "HOST" ? start : link;
         await expect(link).toBeFocused();
+        await expect(start).toHaveCount(who === "HOST" ? 1 : 0);
+        if (who === "HOST") {
+          await expect(dialog.getByText("Katılımcı: 1", { exact: true })).toBeVisible();
+          await page.keyboard.press("Tab");
+          await expect(start).toBeFocused();
+        }
         await page.keyboard.press("Tab");
         await expect(dialog.getByRole("button", { name: "Kapat" })).toBeFocused();
         await page.keyboard.press("Shift+Tab");
@@ -244,4 +251,40 @@ test("R03-A02 same player invitation restores session", async ({ page }) => {
   expect(sockets[0]).toContain("/ws/222222/Ada");
   await page.reload();
   await expect.poll(() => sockets.length).toBe(2);
+});
+
+test("G09-F03 Host can start inside QR popup; server question closes it", async ({ page }) => {
+  const pin = "654321", instanceId = "c".repeat(32);
+  await page.addInitScript(({ pin, instanceId }) => {
+    sessionStorage.setItem("quizblast_active_session", JSON.stringify({ who: "HOST", pin, instanceId }));
+    const payload = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+    localStorage.setItem("quizblast_user", JSON.stringify({ email: "host@example.com", token: `test.${payload}.test` }));
+  }, { pin, instanceId });
+  let socket, starts = 0;
+  let release;
+  await page.route("**/api/**", async route => {
+    if (route.request().url().endsWith("/start-game/" + pin)) {
+      starts++;
+      await new Promise(resolve => { release = resolve; });
+      return route.fulfill({ json: { status: "ok" } });
+    }
+    return route.fulfill({ json: route.request().url().includes("room-instance") ? { instance_id: instanceId } : [] });
+  });
+  await page.routeWebSocket("**/ws/**", ws => {
+    socket = ws;
+    ws.send(JSON.stringify({ type: "players", players: ["HOST", "DISPLAY", "Ada"] }));
+  });
+  await page.goto("http://localhost:5173");
+  await page.getByRole("button", { name: "QR kodunu büyüt" }).click();
+  const dialog = page.getByRole("dialog", { name: "Yarışmaya katıl" });
+  await dialog.getByRole("button", { name: "QR tam ekran" }).click();
+  await dialog.getByRole("button", { name: "Oyunu Başlat", exact: true }).click();
+  await expect.poll(() => starts).toBe(1);
+  await expect(dialog.getByRole("button", { name: "Başlatılıyor…" })).toBeDisabled();
+  await expect(dialog).toBeVisible();
+  socket.send(JSON.stringify({ type: "question", question: "Start from QR", options: ["A", "B"], index: 0, question_count: 2, time: 30 }));
+  await expect(dialog).not.toBeVisible();
+  release();
+  await expect(page.getByTestId("game-timer")).toBeVisible();
+  expect(starts).toBe(1);
 });

@@ -4,7 +4,7 @@ import JoinArrivals from "./JoinArrivals";
 import InvitationShare from "./InvitationShare";
 import "./join-qr-popup.css";
 
-export default function JoinQrPopup({ roomPin, joinUrl, players = [], dismissOnStart = false }) {
+export default function JoinQrPopup({ roomPin, joinUrl, players = [], dismissOnStart = false, onStart, starting = false }) {
   const dialogRef = useRef(null);
   const titleId = useId();
   const [open, setOpen] = useState(false);
@@ -68,6 +68,12 @@ export default function JoinQrPopup({ roomPin, joinUrl, players = [], dismissOnS
         <a className="qb-join-qr__link" aria-label="Katılım bağlantısı" href={joinUrl} target="_blank" rel="noopener noreferrer">
           {joinUrl}
         </a>
+        {onStart && <div className="qb-join-qr__host-controls">
+          <span role="status">Katılımcı: {players.length}</span>
+          <button type="button" className="qb-join-qr__start" disabled={starting} onClick={onStart}>
+            {starting ? "Başlatılıyor…" : "Oyunu Başlat"}
+          </button>
+        </div>}
         </>}
       </dialog>
     </>

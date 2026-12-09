@@ -366,16 +366,23 @@ function QuizBlastApp({ programRoom, programDisplayKey } = {}) {
       window.prompt('Display anahtarı — yalnızca projektör operatörüyle paylaşın.',data.display_key);
     } catch { alert('Display anahtarı alınamadı.'); }
   };
+  const startGameLockRef = useRef(false);
+  const [startingGame, setStartingGame] = useState(false);
   const startGame = async () => {
-    playTone(700, 100, 'triangle');
-
-    const result = await startGameRequest(
-      roomPin,
-      user.token
-    );
-
-    if (result.error) {
-      alert(result.error);
+    if (startGameLockRef.current || mode !== "host" || !joined || question || gameOver) return;
+    startGameLockRef.current = true;
+    setStartingGame(true);
+    try {
+      playTone(700, 100, 'triangle');
+      const result = await startGameRequest(roomPin, user.token);
+      if (result.error || result.detail) {
+        alert(result.detail || result.error);
+      }
+    } catch {
+      alert("Oyun başlatma isteği tamamlanamadı; tekrar deneyebilirsiniz.");
+    } finally {
+      startGameLockRef.current = false;
+      setStartingGame(false);
     }
   };
   // Keep a successful action locked until the server broadcasts a new stage.
@@ -564,7 +571,9 @@ return (
         total={totalQuestions || selectedQuestions.length} isSnapshot={questionIsSnapshot} preparationSeconds={preparationSeconds} />
 
       {roomPin && (mode === "host" || mode === "display") && (
-        <JoinQrPopup roomPin={roomPin} joinUrl={`${APP_URL}?pin=${roomPin}`} players={visiblePlayers} dismissOnStart={Boolean(question) || gameOver} />
+        <JoinQrPopup roomPin={roomPin} joinUrl={`${APP_URL}?pin=${roomPin}`} players={visiblePlayers} dismissOnStart={Boolean(question) || gameOver}
+          onStart={mode === "host" && joined && !question && !gameOver ? startGame : undefined}
+          starting={startingGame} />
       )}
 
       {mode === "host" && joined && (
@@ -572,7 +581,7 @@ return (
       )}
 
       {mode === "host" && !question && !gameOver && (
-        <button onClick={startGame} style={styles.hostButton}>
+        <button onClick={startGame} disabled={startingGame} style={styles.hostButton}>
           ▶ Oyunu Başlat
         </button>
       )}

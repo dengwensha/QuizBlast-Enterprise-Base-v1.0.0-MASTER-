@@ -149,3 +149,9 @@
  .qb-join-qr__dialog--large .qb-join-qr__stage{grid-template-columns:minmax(0,1fr) minmax(0,min(960px,calc(100dvh - 360px))) minmax(0,1fr)}
  .qb-join-qr__dialog--large .qb-join-qr__code{width:min(100%,960px,max(120px,calc(100dvh - 360px))) !important}
 }
+
+/* G09-F03: accessible host controls inside the modal, including short viewports. */
+.qb-join-qr__host-controls{position:sticky;bottom:0;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 16px;padding:8px;background:var(--qb-surface);border-top:1px solid var(--qb-primary-200);font-weight:700;z-index:1}
+.qb-join-qr__start{min-height:44px;padding:8px 20px;border:0;border-radius:12px;background:var(--qb-primary-700);color:#fff;font:inherit;font-weight:700;cursor:pointer}
+.qb-join-qr__start:disabled{opacity:.65;cursor:wait}
+.qb-join-qr__start:focus-visible{outline:3px solid var(--qb-primary-500);outline-offset:3px}
