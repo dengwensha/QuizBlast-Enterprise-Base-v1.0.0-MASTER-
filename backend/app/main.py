@@ -834,20 +834,27 @@ async def start_game(
     if not get_room_questions(room_pin):
         raise HTTPException(status_code=409, detail='no_questions')
 
-    scores[room_pin] = {
+    initial_scores = {
         player['name']: 0
         for player in rooms[room_pin]
         if player['name'] not in {'HOST', 'DISPLAY'}
     }
-    current_question_index[room_pin] = 0
-    answered_players[room_pin] = set()
-    answer_stats_map[room_pin] = [0, 0, 0, 0]
-    waiting_next_question[room_pin] = False
-    question_start_time[room_pin] = None
-    game_phase[room_pin] = 'question'
-    remaining_seconds[room_pin] = None
-    question_deadline[room_pin] = None
-    save_game(room_pin)
+    # Restore the previous in-memory state on a failed durable start.
+    # No task or question is published until the absolute start state is saved.
+    try:
+        persist_loop_transition(room_pin, (
+            (scores, initial_scores),
+            (current_question_index, 0),
+            (answered_players, set()),
+            (answer_stats_map, [0, 0, 0, 0]),
+            (waiting_next_question, False),
+            (question_start_time, None),
+            (game_phase, 'question'),
+            (remaining_seconds, None),
+            (question_deadline, None),
+        ))
+    except RETRYABLE_GAME_DB_ERRORS:
+        raise HTTPException(503, detail='game_start_persistence_unavailable') from None
 
     game_tasks[room_pin] = asyncio.create_task(
         game_loop(room_pin)
