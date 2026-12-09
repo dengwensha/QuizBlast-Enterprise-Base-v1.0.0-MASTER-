@@ -14,10 +14,12 @@ from app import main
 class PollDisabledAcceptance(unittest.TestCase):
     def test_poll_routes_absent_and_quiz_event_routes_preserved(self):
         self.assertFalse(main.POLL_ENABLED)
-        paths = {getattr(route, 'path', '') for route in main.app.routes}
+        # Included routers can be represented by nested route objects.
+        # Inspect the generated public schema instead of shallow route metadata.
+        paths = main.app.openapi()['paths']
         self.assertFalse(any(p.startswith(('/polls', '/poll-invites', '/poll-sessions')) for p in paths))
-        self.assertIn('/events', paths)
-        self.assertIn('/start-game/{room_pin}', paths) if '/start-game/{room_pin}' in paths else self.assertTrue(any(p.startswith('/start-game/') for p in paths))
+        self.assertIn('get', paths['/events'])
+        self.assertIn('post', paths['/start-game/{room_pin}'])
         sock = socket.socket()
         sock.bind(('127.0.0.1', 0))
         address = 'http://127.0.0.1:' + str(sock.getsockname()[1])
