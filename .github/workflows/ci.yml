@@ -294,10 +294,17 @@ jobs:
           docker compose exec -T pptx python -c '
           import subprocess
           pairs = [["Calibri","Carlito"],["Calibri Light","Carlito"],["Cambria","Caladea"],["Aptos","Carlito"],["Aptos Display","Carlito"],["Gilroy-Light","Inter"],["ff-more-web-pro","Noto Serif"],["inherit","Carlito"],["Verdana","Noto Sans"],["Tahoma","Noto Sans"],["Roboto","Roboto"],["Inter","Inter"],["Arial","Liberation Sans"],["Times New Roman","Liberation Serif"]]
+          failures = []
           for requested, expected in pairs:
-              actual = subprocess.check_output(["fc-match", "-f", "%{family}", requested], text=True)
-              assert expected in actual.split(","), (requested, expected, actual)
-              print("PASS:", requested, "->", actual)
+              # fc-match takes a Fontconfig pattern, not a literal family name.
+              # Escape hyphens so web-derived names are not parsed as sizes.
+              pattern = requested.replace("-", chr(92) + "-")
+              actual = subprocess.check_output(["fc-match", "-f", "%{family}", pattern], text=True)
+              passed = expected in actual.split(",")
+              print("PASS:" if passed else "FAIL:", requested, "->", actual, flush=True)
+              if not passed:
+                  failures.append((requested, expected, actual))
+          assert not failures, failures
           '
 
       - name: Verify isolated PPTX converter and backend socket
