@@ -35,7 +35,7 @@ function Program({ live, displayKey, onReport, display = false }) {
     </div>
     {showing ? (!!live.page_count && <div className="qb-live__slide">
       <p className={display ? "qb-live__slide-counter" : undefined}>Slayt {live.page + 1} / {live.page_count}</p>
-      <SlideImage key={`${live.revision}:${live.page}`} token={displayKey} path={`/display/program/page/${live.revision}?requested_page=${live.page}`} />
+      {display && <SlideImage key={`${live.revision}:${live.page}`} token={displayKey} path={`/display/program/page/${live.revision}?requested_page=${live.page}`} />}
     </div>) : <ol className="qb-live__timeline">{live.steps.map((item, i) => {
       const status = i < live.cursor ? 'Tamamlandı' : i === live.cursor ? 'Sırada' : 'Bekliyor';
       return <li key={i} data-kind={item.kind} aria-current={i === live.cursor ? 'step' : undefined} data-complete={i < live.cursor}>

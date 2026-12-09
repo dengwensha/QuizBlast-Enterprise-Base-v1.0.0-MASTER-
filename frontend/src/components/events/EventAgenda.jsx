@@ -61,7 +61,8 @@ export default function EventAgenda({ token, eventId, onBack }) {
         deck_names: { ...current.deck_names, [deck.id.replace(/-/g, '')]: deck.name },
       }));
       setSaved(false);
-      setPreview(deck.id); setPage(0); setCount(deck.page_count);
+      // Upload updates the selected file name; preview remains an explicit action.
+      setPreview(null); setPage(0); setCount(0);
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   };

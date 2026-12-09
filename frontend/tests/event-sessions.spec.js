@@ -235,3 +235,64 @@ test('R03-E02 completed event general report links individual quiz results', asy
   await page.getByRole('button',{name:'Geri Dön'}).click();
   await expect(page.getByRole('heading',{name:'Etkinliklerim',exact:true})).toBeVisible();
 });
+
+test('G09-F04 Host presentation shows title and page count without fetching slide images', async ({ page }) => {
+  const id = 'a'.repeat(32);
+  const title = 'UzunSunumBaşlığı'.repeat(8);
+  await page.addInitScript(() => {
+    const payload = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+    localStorage.setItem('quizblast_user', JSON.stringify({ email: 'owner@test', token: `test.${payload}.test` }));
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const live = { title: 'Presentation event', steps: [{ title, kind: 'presentation' }], cursor: 0, view: 'step', revision: 1, page: 0, page_count: 2 };
+  let pageRequests = 0;
+  await page.route('**/api/**', route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path === '/api/events') return route.fulfill({ json: { items: [{ id, title: live.title, status: 'running' }], has_more: false } });
+    if (path.includes('/display/program/page/')) pageRequests++;
+    if (path.endsWith('/live')) {
+      if (req.method() !== 'GET') {
+        expect(req.postDataJSON().action).toBe('next_page');
+        Object.assign(live, { page: 1, revision: 2 });
+      }
+      return route.fulfill({ json: { live, display_key: 'k'.repeat(43) } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('http://localhost:5173');
+  await page.getByRole('button', { name: 'Etkinliklerim', exact: true }).click();
+  await page.getByRole('button', { name: 'Canlı Etkinlik: Presentation event' }).click();
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+  await expect(page.getByText('Slayt 1 / 2', { exact: true })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Sunum slaytı' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Sonraki Slayt', exact: true }).click();
+  await expect(page.getByText('Slayt 2 / 2', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sonraki Slayt', exact: true })).toBeDisabled();
+  expect(pageRequests).toBe(0);
+});
+
+test('G09-F04 uploaded presentation does not automatically open preview', async ({ page }) => {
+  const id = 'a'.repeat(32), deck = 'b'.repeat(32);
+  await page.addInitScript(() => {
+    const payload = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+    localStorage.setItem('quizblast_user', JSON.stringify({ email: 'owner@test', token: `test.${payload}.test` }));
+  });
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/events') return route.fulfill({ json: { items: [{ id, title: 'Presentation event', status: 'draft' }], has_more: false } });
+    if (path.endsWith('/agenda')) return route.fulfill({ json: { title: 'Presentation event', revision: 1, steps: [{ kind: 'presentation', title: 'Opening' }], deck_names: {} } });
+    if (path.endsWith('/decks')) return route.fulfill({ json: { id: deck, name: 'Opening.pdf', page_count: 2 } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('http://localhost:5173');
+  await page.getByRole('button', { name: 'Etkinliklerim', exact: true }).click();
+  await page.getByRole('button', { name: 'Program: Presentation event' }).click();
+  await page.locator('input[type=file]').setInputFiles({ name: 'Opening.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-test') });
+  await expect(page.getByText('Opening.pdf', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sunum Önizleme' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Sunumu Önizle' }).click();
+  await expect(page.getByRole('heading', { name: 'Sunum Önizleme' })).toBeVisible();
+  await page.getByRole('button', { name: 'Önizlemeyi Kapat' }).click();
+  await expect(page.getByRole('heading', { name: 'Sunum Önizleme' })).toHaveCount(0);
+});
