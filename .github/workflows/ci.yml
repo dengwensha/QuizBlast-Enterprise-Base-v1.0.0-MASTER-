@@ -287,6 +287,19 @@ jobs:
           print("PASS: backend cgroup memory limit", value)
           '
 
+      - name: Verify PPTX converter font compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose exec -T pptx python -c '
+          import subprocess
+          pairs = [["Calibri","Carlito"],["Calibri Light","Carlito"],["Cambria","Caladea"],["Aptos","Carlito"],["Aptos Display","Carlito"],["Gilroy-Light","Inter"],["ff-more-web-pro","Noto Serif"],["inherit","Carlito"],["Verdana","Noto Sans"],["Tahoma","Noto Sans"],["Roboto","Roboto"],["Inter","Inter"],["Arial","Liberation Sans"],["Times New Roman","Liberation Serif"]]
+          for requested, expected in pairs:
+              actual = subprocess.check_output(["fc-match", "-f", "%{family}", requested], text=True)
+              assert expected in actual.split(","), (requested, expected, actual)
+              print("PASS:", requested, "->", actual)
+          '
+
       - name: Verify isolated PPTX converter and backend socket
         shell: bash
         run: |
