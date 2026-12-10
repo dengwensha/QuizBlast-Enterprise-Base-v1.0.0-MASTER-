@@ -49,6 +49,8 @@ async def run(args):
     reconnect_ms = []
     close_ms = []
     handshake_snapshot_ms = []
+    handshake_ms = []
+    snapshot_wait_ms = []
     unexpected_disconnects = 0
     answered_reconnects = 0
     previous_scores = { }
@@ -185,8 +187,11 @@ async def run(args):
                         handshake_begin = time.monotonic()
                         socket = await open_socket(name, ["quizblast-player", player_tokens[name]])
                         sockets[player_index + 2] = socket
+                        handshake_end = time.monotonic()
+                        handshake_ms.append((handshake_end - handshake_begin) * 1000)
                         snapshot = await until(socket, lambda e: e.get("type") == "question" and e.get("is_snapshot") is True, args.seconds)
                         snapshot_at = time.monotonic()
+                        snapshot_wait_ms.append((snapshot_at - handshake_end) * 1000)
                         reconnect_ms.append((snapshot_at - begin) * 1000)
                         handshake_snapshot_ms.append((snapshot_at - handshake_begin) * 1000)
                         require(snapshot["index"] == idx and snapshot["question_duration"] == args.seconds, "Reconnect snapshot mismatch")
@@ -259,6 +264,8 @@ async def run(args):
                           "observed_close_samples": len(close_ms),
                           "close_p95_ms": round(p95(close_ms), 1) if close_ms else None,
                           "handshake_snapshot_p95_ms": round(p95(handshake_snapshot_ms), 1) if handshake_snapshot_ms else None,
+                          "handshake_p95_ms": round(p95(handshake_ms), 1) if handshake_ms else None,
+                          "snapshot_wait_p95_ms": round(p95(snapshot_wait_ms), 1) if snapshot_wait_ms else None,
                           "reconnect_p95_ms": round(p95(reconnect_ms), 1) if reconnect_ms else None}))
         if started and not completed:
             try:
@@ -266,7 +273,7 @@ async def run(args):
             except Exception:
                 print("Cleanup incomplete: inspect isolated staging room.")
     require(counted == args.players * args.questions, "Total count mismatch")
-    require(len(reconnect_ms) == len(close_ms) == len(handshake_snapshot_ms) == args.reconnect_players * args.questions, "Reconnect count mismatch")
+    require(len(reconnect_ms) == len(close_ms) == len(handshake_snapshot_ms) == len(handshake_ms) == len(snapshot_wait_ms) == args.reconnect_players * args.questions, "Reconnect count mismatch")
     require(unexpected_disconnects == 0, "Unexpected socket closure")
     require(len(delivery_ms) == (args.players + 2) * args.questions, "Missing delivery samples")
     require(min(delivery_ms) >= -args.clock_error_ms, "Clock skew invalidates latency sample")
