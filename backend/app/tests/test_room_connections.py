@@ -56,13 +56,13 @@ class RoomConnectionsTests(unittest.TestCase):
         rooms = {'123456': []}
 
         class NewSocket:
-            async def send_json(self, payload):
+            async def send_text(self, payload):
                 self.payload = payload
 
         new_socket = NewSocket()
 
         class FailingSocket:
-            async def send_json(self, payload):
+            async def send_text(self, payload):
                 rooms['123456'].append({'name': 'Ada', 'socket': new_socket})
                 await asyncio.sleep(0)
                 raise RuntimeError('socket closed')

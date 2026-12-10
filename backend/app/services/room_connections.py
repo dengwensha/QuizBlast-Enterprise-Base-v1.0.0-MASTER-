@@ -1,3 +1,6 @@
+import json
+
+
 def remove_connection(players, websocket):
     """Remove only the connection that ended, preserving a newer session."""
     return [player for player in players if player['socket'] is not websocket]
@@ -13,9 +16,14 @@ def remove_failed_connections(players, failed_sockets):
 
 async def send_to_room(rooms, room_pin, payload):
     failed = []
-    for player in tuple(rooms.get(room_pin, [])):
+    players = tuple(rooms.get(room_pin, []))
+    if not players:
+        return
+    # Match Starlette WebSocket.send_json's text frame encoding once per broadcast.
+    message = json.dumps(payload, separators=(',', ':'), ensure_ascii=False)
+    for player in players:
         try:
-            await player['socket'].send_json(payload)
+            await player['socket'].send_text(message)
         except Exception:
             failed.append(player['socket'])
     if failed:
