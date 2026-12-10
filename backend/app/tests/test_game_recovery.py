@@ -933,6 +933,47 @@ class HostTransitionIntegrationTests(unittest.IsolatedAsyncioTestCase):
             broadcast.assert_awaited_once()
 
 
+class AnswerPublicationFairnessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_answer_publication_yields_after_complete_ordered_batch(self):
+        import asyncio
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from app import main as m
+
+        pin = '987654'
+        observed = []
+
+        class Socket:
+            async def send_json(self, payload):
+                observed.append(payload)
+
+        async def broadcast(room_pin, payload):
+            self.assertEqual(room_pin, pin)
+            observed.append(payload)
+
+        async def other_ready_work():
+            observed.append('ready-work')
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(m.rooms, {pin: [
+                {'name': 'Ada', 'socket': Socket()},
+            ]}))
+            stack.enter_context(patch.dict(m.answered_players, {pin: {'Ada'}}))
+            stack.enter_context(patch.dict(m.scores, {pin: {'Ada': 130}}))
+            stack.enter_context(patch.object(m, 'safe_broadcast_json', side_effect=broadcast))
+            task = asyncio.create_task(other_ready_work())
+            try:
+                await m.publish_answer(pin, 'Ada', 0)
+                self.assertEqual(observed, [
+                    {'type': 'answer_status', 'index': 0, 'status': 'accepted'},
+                    {'type': 'answer_count', 'count': 1, 'total': 1},
+                    {'type': 'leaderboard', 'scores': [('Ada', 130)]},
+                    'ready-work',
+                ])
+            finally:
+                await task
+
+
 class StartGameRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_failure_preserves_state_and_allows_same_room_retry(self):
         import asyncio
