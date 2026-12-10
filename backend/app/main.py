@@ -1706,6 +1706,8 @@ async def publish_answer(room_pin, name, index):
                 await participant['socket'].send_json({'type':'answer_status','index':index,'status':'accepted'})
     await safe_broadcast_json(room_pin, {'type':'answer_count','count':len(answered_players[room_pin]),'total':visible_player_count(room_pin)})
     await safe_broadcast_json(room_pin, {'type':'leaderboard','scores':sorted(scores[room_pin].items(),key=lambda x:x[1],reverse=True)})
+    # Yield after the complete publication batch, not during durable state mutation.
+    await asyncio.sleep(0)
 
 
 async def game_loop_step(room_pin):
