@@ -104,7 +104,22 @@ test('SR07-FIX02 real production proxy, closed Poll, Quiz/Event and retained vot
     await guest.getByRole('button',{name:'Yes'}).click();
     await expect(guest.getByText('✅ Cevabın alındı')).toBeVisible();
     await call(request,'POST','/end-game/'+pin,{},token);
-    await call(request,'POST','/close-room/'+pin,{},token);
+    // Room closure deliberately raises an alert in both active clients.
+    // Register listeners before the request, and await dismissal before
+    // destroying either browser context (avoids a CDP dialog/close race).
+    const dismissRoomClosed = async (page) => {
+      const dialog = await page.waitForEvent('dialog', {timeout: 10000});
+      const type = dialog.type();
+      const message = dialog.message();
+      await dialog.dismiss();
+      expect(type).toBe('alert');
+      expect(message).toBe('Oda kapatıldı.');
+    };
+    await Promise.all([
+      dismissRoomClosed(game),
+      dismissRoomClosed(guest),
+      call(request,'POST','/close-room/'+pin,{},token),
+    ]);
     await guestContext.close(); guestContext = null;
     await hostContext.close(); hostContext = null;
 
