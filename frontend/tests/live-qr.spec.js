@@ -82,10 +82,26 @@ for (const who of ["HOST", "DISPLAY"]) {
         const largeBounds = await dialog.boundingBox();
         expect(largeBounds.width).toBeGreaterThanOrEqual(viewport.width - 2);
         expect(largeBounds.height).toBeGreaterThanOrEqual(viewport.height - 2);
-        await expect(dialog.getByRole("link", { name: "Katılım bağlantısı", exact: true })).toHaveAttribute("href", joinUrl);
-        await expect(dialog.getByRole("img", { name: "Yarışmaya katılım QR kodu" })).toHaveJSProperty("width", 960);
+        // Expanded projection intentionally hides sharing controls, not the URL data.
+        const expandedLink = dialog.getByRole("link", { name: "Katılım bağlantısı", exact: true, includeHidden: true });
+        await expect(expandedLink).toHaveAttribute("href", joinUrl);
+        await expect(expandedLink).toBeHidden();
+        await expect(dialog.locator(".qb-invitation-share")).toBeHidden();
+        const expandedQr = dialog.getByRole("img", { name: "Yarışmaya katılım QR kodu" });
+        await expect(expandedQr).toHaveJSProperty("width", 960);
+        const qrBounds = await expandedQr.boundingBox();
+        const pinBounds = await dialog.locator(".qb-join-qr__pin").boundingBox();
+        expect(qrBounds.width).toBeGreaterThan(0);
+        expect(Math.abs(qrBounds.width - qrBounds.height)).toBeLessThan(2);
+        expect(qrBounds.y + qrBounds.height).toBeLessThanOrEqual(pinBounds.y + 1);
+        if (viewport.width >= 900 && viewport.height >= 600) {
+          expect(qrBounds.width).toBeGreaterThanOrEqual(viewport.height * 0.7);
+          expect(pinBounds.y + pinBounds.height).toBeLessThanOrEqual(viewport.height);
+        }
         await dialog.getByRole("button", { name: "Normal QR görünümü" }).click();
         await expect(dialog).not.toHaveClass(/qb-join-qr__dialog--large/);
+        await expect(link).toBeVisible();
+        await expect(link).toHaveAttribute("href", joinUrl);
         await dialog.getByRole("button", { name: "QR tam ekran" }).click();
         socket.send(JSON.stringify({ type: "question", question: "Popup clock check", options: ["A", "B"], index: 0, question_count: 2, time: 30 }));
         await expect(page.getByTestId("game-timer")).toHaveText("30");
