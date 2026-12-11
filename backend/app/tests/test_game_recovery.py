@@ -933,6 +933,47 @@ class HostTransitionIntegrationTests(unittest.IsolatedAsyncioTestCase):
             broadcast.assert_awaited_once()
 
 
+class AnswerPublicationTargetingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_answer_keeps_counter_global_and_ranking_private_to_answerer(self):
+        import json
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from app import main as m
+
+        pin = '987654'
+        class Socket:
+            def __init__(self):
+                self.messages = []
+
+            async def send_json(self, payload):
+                self.messages.append(payload)
+
+            async def send_text(self, payload):
+                self.messages.append(json.loads(payload))
+
+        sockets = {name: Socket() for name in ('HOST', 'DISPLAY', 'Ada', 'Can')}
+        states = [
+            (m.rooms, [{'name': name, 'socket': socket}
+                       for name, socket in sockets.items()]),
+            (m.answered_players, {'Ada'}),
+            (m.scores, {'Ada': 130, 'Can': 0}),
+            (m.game_phase, 'question'),
+            (m.current_question_index, 0),
+        ]
+        with ExitStack() as stack:
+            for state, value in states:
+                stack.enter_context(patch.dict(state, {pin: value}))
+            await m.publish_answer(pin, 'Ada', 0)
+            counter = {'type': 'answer_count', 'count': 1, 'total': 2}
+            ranking = {'type': 'leaderboard', 'scores': [('Ada', 130), ('Can', 0)]}
+            self.assertEqual(sockets['Ada'].messages, [
+                {'type': 'answer_status', 'index': 0, 'status': 'accepted'},
+                counter, ranking,
+            ])
+            for name in ('HOST', 'DISPLAY', 'Can'):
+                self.assertEqual(sockets[name].messages, [counter], name)
+
+
 class StartGameRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_failure_preserves_state_and_allows_same_room_retry(self):
         import asyncio
