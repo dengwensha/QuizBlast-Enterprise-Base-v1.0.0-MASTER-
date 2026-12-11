@@ -181,11 +181,29 @@ async def run_game_flow():
                         event.get('type') == 'answer_count' and event['count'] == 1
                         for event in events
                     )
-                    assert any(
-                        event.get('type') == 'leaderboard'
-                        and 100 <= event['scores'][0][1] <= 110
-                        for event in events
-                    )
+                    if socket is player:
+                        assert any(
+                            event.get('type') == 'answer_status' and event['status'] == 'accepted'
+                            for event in events
+                        )
+                        assert any(
+                            event.get('type') == 'leaderboard'
+                            and event['scores'][0][0] == 'Ada'
+                            and 100 <= event['scores'][0][1] <= 110
+                            for event in events
+                        )
+                    else:
+                        assert not any(
+                            event.get('type') == 'leaderboard' for event in events
+                        )
+                    board, _ = await receive_until(socket, 'leaderboard')
+                    assert len(board['scores']) == 1
+                    assert board['scores'][0][0] == 'Ada'
+                    assert 100 <= board['scores'][0][1] <= 110
+                    if socket is host:
+                        expected_ranking = board['scores']
+                    else:
+                        assert board['scores'] == expected_ranking
 
                 status, rejected = await asyncio.to_thread(
                     post, f'/next-question/{pin}', None, token
@@ -214,7 +232,9 @@ async def run_game_flow():
                 )
                 assert status == 200 and advanced['status'] == 'game_over'
                 for socket in (host, player, display):
-                    await receive_until(socket, 'game_over')
+                    _, events = await receive_until(socket, 'game_over')
+                    assert any(event.get('type') == 'leaderboard' and
+                               event['scores'] == expected_ranking for event in events)
 
                 status, reports = await asyncio.to_thread(get, '/host/quiz-reports', token)
                 assert status == 200 and len(reports['items']) == 1, reports
@@ -258,17 +278,30 @@ async def run_game_flow():
                     result, events = await receive_until(socket, 'question_result')
                     assert result['stats'] == [0, 1, 0, 0]
                     assert result['explanation'] == 'Two pairs make four.'
-                    assert any(
-                        event.get('type') == 'leaderboard'
-                        and event['scores'] == [['Ada', 0]]
-                        for event in events
-                    )
+                    if socket is player:
+                        assert any(
+                            event.get('type') == 'answer_status' and event['status'] == 'accepted'
+                            for event in events
+                        )
+                        assert any(
+                            event.get('type') == 'leaderboard'
+                            and event['scores'] == [['Ada', 0]]
+                            for event in events
+                        )
+                    else:
+                        assert not any(
+                            event.get('type') == 'leaderboard' for event in events
+                        )
+                    board, _ = await receive_until(socket, 'leaderboard')
+                    assert board['scores'] == [['Ada', 0]]
                 status, unchanged = await asyncio.to_thread(get, report_path, token)
                 assert status == 200 and unchanged == detail
                 status, ended = await asyncio.to_thread(post, f'/end-game/{pin}', None, token)
                 assert status == 200 and ended['status'] == 'completed'
                 for socket in (host, player, display):
-                    await receive_until(socket, 'game_over')
+                    _, events = await receive_until(socket, 'game_over')
+                    assert any(event.get('type') == 'leaderboard' and
+                               event['scores'] == [['Ada', 0]] for event in events)
                 status, repeated = await asyncio.to_thread(get, '/host/quiz-reports?instance_id='+instance, token)
                 assert status == 200 and len(repeated['items']) == 2
                 assert repeated['items'][0]['id'] != summary['id']
