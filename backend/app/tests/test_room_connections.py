@@ -148,5 +148,45 @@ class PerfTelemetryTests(unittest.TestCase):
         asyncio.run(scenario())
 
 
+class RoomQuestionCacheTests(unittest.TestCase):
+    def test_instance_and_quiz_identity_and_close(self):
+        from app.services.room_question_cache import RoomQuestionCache
+        from unittest.mock import Mock
+        cache = RoomQuestionCache()
+        load = Mock(return_value=[{'id': 1}])
+        first = cache.get('pin', 'one', 1, load)
+        self.assertIs(cache.get('pin', 'one', 1, load), first)
+        self.assertEqual(load.call_count, 1)
+        cache.get('pin', 'two', 1, load)
+        cache.get('pin', 'one', 2, load)
+        self.assertEqual(load.call_count, 3)
+        cache.discard('pin', 'one')
+        cache.get('pin', 'two', 1, load)
+        cache.get('pin', 'one', 1, load)
+        self.assertEqual(load.call_count, 4)
+
+    def test_eviction_and_failed_or_empty_load(self):
+        from app.services.room_question_cache import RoomQuestionCache
+        from unittest.mock import Mock
+        cache = RoomQuestionCache(capacity=1)
+        load = Mock(side_effect=[RuntimeError('db'), [], [1], [2], [3]])
+        with self.assertRaises(RuntimeError):
+            cache.get('a', 'one', 1, load)
+        self.assertEqual(cache.get('a', 'one', 1, load), [])
+        self.assertEqual(cache.get('a', 'one', 1, load), [1])
+        self.assertEqual(cache.get('b', 'two', 2, load), [2])
+        self.assertEqual(cache.get('a', 'one', 1, load), [3])
+        self.assertEqual(load.call_count, 5)
+
+    def test_uninitialized_instance_not_cached(self):
+        from app.services.room_question_cache import RoomQuestionCache
+        from unittest.mock import Mock
+        cache = RoomQuestionCache()
+        load = Mock(return_value=[1])
+        cache.get('pin', None, 1, load)
+        cache.get('pin', None, 1, load)
+        self.assertEqual(load.call_count, 2)
+
+
 if __name__ == '__main__':
     unittest.main()
