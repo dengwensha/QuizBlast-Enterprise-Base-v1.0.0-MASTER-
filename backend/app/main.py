@@ -44,6 +44,7 @@ from app.services.answer_acceptance import valid_answer, answer_is_open
 from app.services.quiz_nickname import nickname_key, valid_new_nickname
 from app.services.game_progression import next_question_index, next_stage
 from app.services.room_connections import close_replaced_socket, remove_connection, send_to_room
+from app.services.perf_telemetry import telemetry
 from app.services.game_recovery import (
     GamePlayer, GameRoom, RoomIdentity, ClosedRoomRetention, RecoveryBase,
     backfill_room_identities, backfill_closed_room_retention,
@@ -360,6 +361,7 @@ async def restore_active_rooms():
         if state['phase'] in {'question','result'}:
             game_tasks[pin]=asyncio.create_task(game_loop(pin))
     closed_room_cleanup_task=asyncio.create_task(cleanup_closed_rooms_periodically())
+    telemetry.start()
 
 
 def purge_closed_room_batches():
@@ -385,6 +387,7 @@ async def cleanup_closed_rooms_periodically():
 
 @app.on_event('shutdown')
 async def stop_closed_room_cleanup():
+    await telemetry.stop()
     if closed_room_cleanup_task:
         closed_room_cleanup_task.cancel()
         with suppress(asyncio.CancelledError):
@@ -447,9 +450,10 @@ def serialize_question(q):
 def get_room_questions(room_pin):
     quiz_id=room_quiz_map.get(room_pin)
     if not quiz_id: return []
-    with db_session() as db:
-        qs=db.query(Question).filter(Question.quiz_id==quiz_id).order_by(Question.id).all()
-        return [serialize_question(q) for q in qs]
+    with telemetry.measure('questions_db'):
+        with db_session() as db:
+            qs=db.query(Question).filter(Question.quiz_id==quiz_id).order_by(Question.id).all()
+            return [serialize_question(q) for q in qs]
 
 def lock_editable_quiz(db, quiz_id, email):
     quiz = db.query(Quiz).filter(
@@ -1372,6 +1376,7 @@ def admit_quiz_player(room_pin, name, supplied_token, instance, raw_name=None):
 
 @app.websocket('/ws/{room_pin}/{player_name}')
 async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str):
+    entry_started = time.perf_counter() if telemetry.enabled else 0
     clean_name=player_name.strip()
     is_host=clean_name.casefold()=='host'
     protocols=[part.strip() for part in websocket.headers.get('sec-websocket-protocol','').split(',')]
@@ -1383,7 +1388,8 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             and len(protocols)==2 and protocols[0]=='quizblast-player'
         else None
     )
-    await websocket.accept(subprotocol=negotiated_protocol)
+    with telemetry.measure('ws_accept'):
+        await websocket.accept(subprotocol=negotiated_protocol)
     if not clean_name or (clean_name.casefold() in {'host','display'} and player_name!=clean_name):
         await websocket.send_json({'type':'join_error','reason':'invalid_name'}); await websocket.close(); return
     if room_pin not in rooms:
@@ -1454,8 +1460,9 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             await websocket.send_json({'type':'join_error','reason':'player_unauthorized'})
             await websocket.close()
             return
-        clean_name, player_token, returning_player, reason = admit_quiz_player(
-            room_pin, clean_name, supplied_token, websocket.query_params.get('instance'), raw_name=player_name)
+        with telemetry.measure('ws_admission_db'):
+            clean_name, player_token, returning_player, reason = admit_quiz_player(
+                room_pin, clean_name, supplied_token, websocket.query_params.get('instance'), raw_name=player_name)
         if reason:
             await websocket.send_json({'type':'join_error','reason':reason})
             await websocket.close()
@@ -1483,7 +1490,8 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                 await old_display.close(code=4001, reason='display_replaced')
         if player_token:
             await websocket.send_json({'type':'player_session','token':player_token})
-        await broadcast_players(room_pin)
+        with telemetry.measure('ws_roster'):
+            await broadcast_players(room_pin)
         if is_host and room_pin not in pending_host_transitions and game_phase[room_pin]=='question' and question_deadline.get(room_pin) is None and remaining_seconds.get(room_pin) is not None:
             with db_session() as db:
                 record=db.get(GameRoom,room_pin)
@@ -1496,7 +1504,13 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             for participant in tuple(rooms[room_pin]):
                 await send_current_state(participant['socket'],room_pin,participant['name'])
         else:
-            await send_current_state(websocket,room_pin,clean_name)
+            with telemetry.measure('ws_snapshot'):
+                await send_current_state(websocket,room_pin,clean_name)
+        if telemetry.enabled:
+            elapsed = time.perf_counter() - entry_started
+            telemetry.observe('ws_entry_to_ready', elapsed)
+            if returning_player:
+                telemetry.observe('ws_returning_entry_to_ready', elapsed)
         while True:
             data=await websocket.receive_json()
             if not isinstance(data, dict): continue
@@ -1541,13 +1555,15 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                 points=100+int(max(0,question_time-(now-started_at))*10) if selected_answer==q['correct'] else 0
                 pending_answers[room_pin]={'name':clean_name,'index':idx,'answer':selected_answer,'points':points}
                 try:
-                    commit_pending_answer(room_pin)
+                    with telemetry.measure('answer_commit'):
+                        commit_pending_answer(room_pin)
                 except RETRYABLE_GAME_DB_ERRORS:
                     # The commit may have succeeded despite the lost acknowledgement.
                     # Keep the exact candidate and let the game loop replay it.
                     await websocket.send_json({'type':'answer_status','index':idx,'status':'pending'})
                     continue
-                await publish_answer(room_pin, clean_name, idx)
+                with telemetry.measure('answer_publish'):
+                    await publish_answer(room_pin, clean_name, idx)
     except WebSocketDisconnect:
         pass
     finally:
@@ -1782,7 +1798,9 @@ async def send_question(room_pin):
 
 
 async def safe_broadcast_json(room_pin, payload):
-    await send_to_room(rooms, room_pin, payload)
+    metric = {'players': 'broadcast_roster', 'answer_count': 'broadcast_answer_count'}.get(payload.get('type'), 'broadcast_other')
+    with telemetry.measure(metric):
+        await send_to_room(rooms, room_pin, payload)
 
 async def broadcast_players(room_pin):
     await safe_broadcast_json(room_pin, {'type':'players','players':[p['name'] for p in rooms.get(room_pin,[])]})
