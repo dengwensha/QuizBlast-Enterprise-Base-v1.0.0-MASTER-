@@ -43,7 +43,7 @@ from app.services.host_authorization import (
 from app.services.answer_acceptance import valid_answer, answer_is_open
 from app.services.quiz_nickname import nickname_key, valid_new_nickname
 from app.services.game_progression import next_question_index, next_stage
-from app.services.room_connections import close_replaced_socket, remove_connection, send_to_room
+from app.services.room_connections import PlayerRosterBroadcaster, close_replaced_socket, remove_connection, send_to_room
 from app.services.game_recovery import (
     GamePlayer, GameRoom, RoomIdentity, ClosedRoomRetention, RecoveryBase,
     backfill_room_identities, backfill_closed_room_retention,
@@ -282,6 +282,7 @@ def release_features():
 rooms={}; scores={}; current_question_index={}; answered_players={}; room_quiz_map={}; room_host_map={}; answer_stats_map={}; waiting_next_question={}; game_tasks={}; question_start_time={}
 game_phase={}; remaining_seconds={}; question_deadline={}
 room_instance_map={}
+player_roster_broadcaster=PlayerRosterBroadcaster(rooms, room_instance_map)
 pending_answers={}
 pending_host_transitions={}
 closed_room_cleanup_task=None
@@ -1391,7 +1392,8 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             record=db.get(GameRoom,room_pin)
             reason='room_closed' if record and record.phase=='closed' else 'room_not_found'
         await websocket.send_json({'type':'join_error','reason':reason}); await websocket.close(); return
-    if websocket.query_params.get('instance') != room_instance_map[room_pin]:
+    connection_instance = websocket.query_params.get('instance')
+    if connection_instance != room_instance_map[room_pin]:
         await websocket.send_json({'type':'join_error','reason':'room_instance_mismatch'}); await websocket.close(); return
     if is_host:
         try:
@@ -1483,7 +1485,11 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                 await old_display.close(code=4001, reason='display_replaced')
         if player_token:
             await websocket.send_json({'type':'player_session','token':player_token})
-        await broadcast_players(room_pin)
+        await broadcast_players(room_pin, connection_instance)
+        if room_pin not in rooms or room_instance_map.get(room_pin) != connection_instance:
+            return
+        if not any(p['socket'] is websocket for p in rooms[room_pin]):
+            return
         if is_host and room_pin not in pending_host_transitions and game_phase[room_pin]=='question' and question_deadline.get(room_pin) is None and remaining_seconds.get(room_pin) is not None:
             with db_session() as db:
                 record=db.get(GameRoom,room_pin)
@@ -1551,7 +1557,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
     except WebSocketDisconnect:
         pass
     finally:
-        if room_pin in rooms:
+        if room_pin in rooms and room_instance_map.get(room_pin) == connection_instance:
             rooms[room_pin]=remove_connection(rooms[room_pin],websocket)
             if is_host and room_pin not in pending_host_transitions and not any(p['name']=='HOST' for p in rooms[room_pin]) and game_phase.get(room_pin)=='question':
                 with db_session() as db:
@@ -1563,7 +1569,7 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                 question_start_time[room_pin]=None
                 await safe_broadcast_json(room_pin, {'type':'game_paused',
                     'remaining':remaining_seconds[room_pin]})
-            await broadcast_players(room_pin)
+            await broadcast_players(room_pin, connection_instance)
 
 
 async def send_current_state(websocket,room_pin,player_name):
@@ -1784,5 +1790,8 @@ async def send_question(room_pin):
 async def safe_broadcast_json(room_pin, payload):
     await send_to_room(rooms, room_pin, payload)
 
-async def broadcast_players(room_pin):
-    await safe_broadcast_json(room_pin, {'type':'players','players':[p['name'] for p in rooms.get(room_pin,[])]})
+async def broadcast_players(room_pin, instance_id):
+    # Only active questions get a deliberate coalescing window. Lobby updates
+    # remain immediate, and every join still awaits its roster before snapshot.
+    delay = 0.05 if game_phase.get(room_pin) == 'question' else 0.0
+    await player_roster_broadcaster.publish(room_pin, instance_id, delay)
