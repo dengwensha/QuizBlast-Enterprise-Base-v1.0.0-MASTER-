@@ -105,5 +105,48 @@ class RoomConnectionsTests(unittest.TestCase):
         )
 
 
+class PerfTelemetryTests(unittest.TestCase):
+    def test_disabled_and_unknown_metrics_are_ignored(self):
+        from app.services.perf_telemetry import PerfTelemetry
+        disabled = PerfTelemetry()
+        with disabled.measure('ws_accept'):
+            pass
+        disabled.observe('loop_lag', 1)
+        self.assertEqual(disabled.drain(), {})
+        enabled = PerfTelemetry(True)
+        enabled.observe('unexpected_metric', 1)
+        enabled.observe('ws_accept', float('nan'))
+        self.assertEqual(enabled.drain(), {})
+
+    def test_bounded_samples_and_nearest_rank(self):
+        from app.services.perf_telemetry import PerfTelemetry
+        t = PerfTelemetry(True, capacity=3)
+        for n in (1, 2, 3, 4):
+            t.observe('loop_lag', n / 1000)
+        self.assertEqual(t.drain(), {'loop_lag': {
+            'count': 4, 'sampled': 3, 'p50_ms': 3,
+            'p95_ms': 4, 'max_ms': 4}})
+        self.assertEqual(t.drain(), {})
+
+    def test_measure_preserves_exception_and_lifecycle(self):
+        from app.services.perf_telemetry import PerfTelemetry
+        async def scenario():
+            t = PerfTelemetry(True)
+            with self.assertRaises(ValueError):
+                with t.measure('ws_accept'):
+                    raise ValueError('test')
+            self.assertEqual(t.drain()['ws_accept']['count'], 1)
+            t.start()
+            task = t.task
+            t.start()
+            self.assertIs(t.task, task)
+            await asyncio.sleep(.06)
+            await t.stop()
+            self.assertIsNone(t.task)
+            self.assertTrue(task.done())
+            self.assertGreaterEqual(t.drain()['loop_lag']['count'], 1)
+        asyncio.run(scenario())
+
+
 if __name__ == '__main__':
     unittest.main()
