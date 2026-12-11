@@ -43,7 +43,7 @@ from app.services.host_authorization import (
 from app.services.answer_acceptance import valid_answer, answer_is_open
 from app.services.quiz_nickname import nickname_key, valid_new_nickname
 from app.services.game_progression import next_question_index, next_stage
-from app.services.room_connections import remove_connection, send_to_room
+from app.services.room_connections import close_replaced_socket, remove_connection, send_to_room
 from app.services.game_recovery import (
     GamePlayer, GameRoom, RoomIdentity, ClosedRoomRetention, RecoveryBase,
     backfill_room_identities, backfill_closed_room_retention,
@@ -1466,13 +1466,13 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             rooms[room_pin]=[p for p in rooms[room_pin]
                             if p['name'].casefold()!=normalized_name]
             for old_socket in old_connections:
-                await old_socket.close()
+                await close_replaced_socket(old_socket)
     if is_host and normalized_name in existing:
         old_connections=[p['socket'] for p in rooms[room_pin]
                          if p['name']=='HOST']
         rooms[room_pin]=[p for p in rooms[room_pin] if p['name']!='HOST']
         for old_socket in old_connections:
-            await old_socket.close()
+            await close_replaced_socket(old_socket)
     rooms[room_pin].append({'name':clean_name,'socket':websocket, 'display_digest':display_digest})
     if room_pin not in scores: scores[room_pin]={}
     if clean_name not in {'HOST','DISPLAY'} and clean_name not in scores[room_pin]:
