@@ -19,7 +19,7 @@ export default function JoinQrPopup({ roomPin, joinUrl, players = [], dismissOnS
 
   const keepFocusInDialog = (event) => {
     if (event.key !== "Tab") return;
-    const controls = event.currentTarget.querySelectorAll("button:not(:disabled), a[href], input");
+    const controls = [...event.currentTarget.querySelectorAll("button:not(:disabled), a[href], input")].filter(control => control.getClientRects().length > 0);
     const first = controls[0];
     const last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) {
@@ -57,7 +57,7 @@ export default function JoinQrPopup({ roomPin, joinUrl, players = [], dismissOnS
           onClick={() => setLarge(value => !value)}>{large ? "Normal QR görünümü" : "QR tam ekran"}</button>
         <h2 id={titleId}>Yarışmaya katıl</h2>
         <InvitationShare roomPin={roomPin} joinUrl={joinUrl} />
-        <p>Telefonunun kamerasıyla QR kodunu okut.</p>
+        <p className="qb-join-qr__instruction">Telefonunun kamerasıyla QR kodunu okut.</p>
         <div className="qb-join-qr__stage">
           <QRCodeCanvas className="qb-join-qr__code" value={joinUrl} size={large ? 960 : 480}
             includeMargin role="img" aria-label="Yarışmaya katılım QR kodu" />
