@@ -974,6 +974,35 @@ class AnswerPublicationTargetingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sockets[name].messages, [counter], name)
 
 
+    async def test_answer_ranking_is_not_sent_after_question_phase_changes(self):
+        from contextlib import ExitStack
+        from unittest.mock import AsyncMock, patch
+        from app import main as m
+
+        pin = '987654'
+        socket = AsyncMock()
+        states = [
+            (m.rooms, [{'name': 'Ada', 'socket': socket}]),
+            (m.answered_players, {'Ada'}),
+            (m.scores, {'Ada': 130}),
+            (m.game_phase, 'question'),
+            (m.current_question_index, 0),
+        ]
+
+        async def broadcast(room_pin, payload):
+            self.assertEqual(payload['type'], 'answer_count')
+            m.game_phase[room_pin] = 'result'
+
+        with ExitStack() as stack:
+            for state, value in states:
+                stack.enter_context(patch.dict(state, {pin: value}))
+            stack.enter_context(patch.object(m, 'safe_broadcast_json', side_effect=broadcast))
+            await m.publish_answer(pin, 'Ada', 0)
+            socket.send_json.assert_awaited_once_with({
+                'type': 'answer_status', 'index': 0, 'status': 'accepted',
+            })
+
+
 class StartGameRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_failure_preserves_state_and_allows_same_room_retry(self):
         import asyncio

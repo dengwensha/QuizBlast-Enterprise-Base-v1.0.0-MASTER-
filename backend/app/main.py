@@ -1705,7 +1705,17 @@ async def publish_answer(room_pin, name, index):
             with suppress(Exception):
                 await participant['socket'].send_json({'type':'answer_status','index':index,'status':'accepted'})
     await safe_broadcast_json(room_pin, {'type':'answer_count','count':len(answered_players[room_pin]),'total':visible_player_count(room_pin)})
-    await safe_broadcast_json(room_pin, {'type':'leaderboard','scores':sorted(scores[room_pin].items(),key=lambda x:x[1],reverse=True)})
+    # During a question only the answerer needs immediate ranking data.
+    # Reconnect snapshots and result/final broadcasts still carry the full ranking.
+    if game_phase.get(room_pin) != 'question' or current_question_index.get(room_pin) != index:
+        return
+    for participant in tuple(rooms.get(room_pin, [])):
+        if participant['name'] == name:
+            with suppress(Exception):
+                await participant['socket'].send_json({
+                    'type': 'leaderboard',
+                    'scores': sorted(scores[room_pin].items(), key=lambda x: x[1], reverse=True),
+                })
 
 
 async def game_loop_step(room_pin):
