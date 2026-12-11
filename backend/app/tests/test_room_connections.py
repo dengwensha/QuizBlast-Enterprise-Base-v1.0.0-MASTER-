@@ -3,12 +3,42 @@ import json
 import unittest
 from unittest.mock import patch
 
-from starlette.websockets import WebSocket
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from app.services.room_connections import remove_connection, send_to_room
+from app.services.room_connections import close_replaced_socket, remove_connection, send_to_room
 
 
 class RoomConnectionsTests(unittest.TestCase):
+    def test_replaced_socket_close_handles_disconnected_transport(self):
+        async def scenario():
+            async def receive():
+                return {'type': 'websocket.connect'}
+
+            async def send(message):
+                if message['type'] == 'websocket.close':
+                    raise OSError('transport disconnected')
+
+            socket = WebSocket({'type': 'websocket'}, receive, send)
+            await socket.accept()
+            await close_replaced_socket(socket)
+
+        asyncio.run(scenario())
+
+    def test_replaced_socket_close_handles_websocket_disconnect(self):
+        class DisconnectedSocket:
+            async def close(self):
+                raise WebSocketDisconnect(code=1006)
+
+        asyncio.run(close_replaced_socket(DisconnectedSocket()))
+
+    def test_replaced_socket_close_preserves_unexpected_errors(self):
+        class BrokenSocket:
+            async def close(self):
+                raise ValueError('unexpected failure')
+
+        with self.assertRaises(ValueError):
+            asyncio.run(close_replaced_socket(BrokenSocket()))
+
     def test_cleanup_removes_only_the_ended_socket(self):
         old_socket = object()
         new_socket = object()
