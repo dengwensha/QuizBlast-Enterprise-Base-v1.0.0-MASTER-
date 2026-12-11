@@ -170,6 +170,14 @@ async def run_game_flow():
                     assert question['time'] == 1 and question['preparation_remaining'] > 0
                     assert abs(question['deadline_epoch'] - question['server_time_epoch'] - paused['remaining']) < .5
                     resumed_deadlines.append(question['deadline_epoch'])
+                    # Consume and verify the complete resume snapshot before
+                    # observing publications caused by the next answer.
+                    stage, snapshot_events = await receive_until(socket, 'game_stage')
+                    assert stage['phase'] == 'question' and stage['index'] == question['index']
+                    assert any(event.get('type') == 'answer_count' and
+                               event['count'] == 0 for event in snapshot_events)
+                    assert any(event.get('type') == 'leaderboard' and
+                               event['scores'] == [['Ada', 0]] for event in snapshot_events)
                 assert len(set(resumed_deadlines)) == 1
                 await asyncio.sleep(max(0, question['deadline_epoch'] - question['question_duration'] - time.time()) + .05)
                 await player.send(json.dumps({'type': 'answer', 'answer': 0}))
