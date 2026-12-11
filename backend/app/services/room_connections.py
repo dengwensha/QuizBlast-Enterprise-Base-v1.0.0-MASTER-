@@ -1,5 +1,7 @@
 import json
 
+from starlette.websockets import WebSocketDisconnect
+
 
 def remove_connection(players, websocket):
     """Remove only the connection that ended, preserving a newer session."""
@@ -28,3 +30,11 @@ async def send_to_room(rooms, room_pin, payload):
             failed.append(player['socket'])
     if failed:
         rooms[room_pin] = remove_failed_connections(rooms.get(room_pin, []), failed)
+
+
+async def close_replaced_socket(websocket):
+    """A disconnected old transport must not prevent a verified replacement."""
+    try:
+        await websocket.close()
+    except (WebSocketDisconnect, OSError):
+        pass
