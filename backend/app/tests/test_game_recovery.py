@@ -946,7 +946,7 @@ class AnswerPublicationTargetingTests(unittest.IsolatedAsyncioTestCase):
                 self.messages = []
 
             async def send_json(self, payload):
-                self.messages.append(payload)
+                self.messages.append(json.loads(json.dumps(payload)))
 
             async def send_text(self, payload):
                 self.messages.append(json.loads(payload))
@@ -965,7 +965,7 @@ class AnswerPublicationTargetingTests(unittest.IsolatedAsyncioTestCase):
                 stack.enter_context(patch.dict(state, {pin: value}))
             await m.publish_answer(pin, 'Ada', 0)
             counter = {'type': 'answer_count', 'count': 1, 'total': 2}
-            ranking = {'type': 'leaderboard', 'scores': [('Ada', 130), ('Can', 0)]}
+            ranking = {'type': 'leaderboard', 'scores': [['Ada', 130], ['Can', 0]]}
             self.assertEqual(sockets['Ada'].messages, [
                 {'type': 'answer_status', 'index': 0, 'status': 'accepted'},
                 counter, ranking,
