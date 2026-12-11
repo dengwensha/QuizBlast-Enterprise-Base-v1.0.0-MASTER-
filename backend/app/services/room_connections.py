@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 from starlette.websockets import WebSocketDisconnect
@@ -38,3 +39,63 @@ async def close_replaced_socket(websocket):
         await websocket.close()
     except (WebSocketDisconnect, OSError):
         pass
+
+
+class _RosterBatch:
+    def __init__(self):
+        self.collecting = True
+        self.task = None
+
+
+class PlayerRosterBroadcaster:
+    """Coalesce roster updates without changing the players wire contract.
+
+    A joining socket waits for its batch before receiving its state snapshot.
+    Updates arriving during a send form a later batch, so a new socket is
+    included and older roster batches cannot overtake newer ones.
+    """
+
+    def __init__(self, rooms, instances):
+        self.rooms = rooms
+        self.instances = instances
+        self._batches = {}
+
+    async def publish(self, room_pin, instance_id, delay=0.0):
+        if instance_id is None or self.instances.get(room_pin) != instance_id:
+            return
+        key = (room_pin, instance_id)
+        batch = self._batches.get(key)
+        if batch is None or not batch.collecting:
+            previous = batch.task if batch is not None else None
+            batch = _RosterBatch()
+            self._batches[key] = batch
+            batch.task = asyncio.create_task(
+                self._flush(key, batch, previous, delay)
+            )
+            # A disconnected/cancelled caller must not cancel a shared batch
+            # or leave an unobserved exception if every waiter goes away.
+            batch.task.add_done_callback(self._observe_completion)
+        await asyncio.shield(batch.task)
+
+    @staticmethod
+    def _observe_completion(task):
+        if not task.cancelled():
+            task.exception()
+
+    async def _flush(self, key, batch, previous, delay):
+        room_pin, instance_id = key
+        try:
+            if previous is not None:
+                await asyncio.gather(previous, return_exceptions=True)
+            if delay:
+                await asyncio.sleep(delay)
+            batch.collecting = False
+            if self.instances.get(room_pin) != instance_id or room_pin not in self.rooms:
+                return
+            await send_to_room(self.rooms, room_pin, {
+                'type': 'players',
+                'players': [player['name'] for player in self.rooms[room_pin]],
+            })
+        finally:
+            if self._batches.get(key) is batch:
+                self._batches.pop(key, None)
