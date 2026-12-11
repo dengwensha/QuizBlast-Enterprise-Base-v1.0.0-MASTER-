@@ -45,6 +45,7 @@ from app.services.quiz_nickname import nickname_key, valid_new_nickname
 from app.services.game_progression import next_question_index, next_stage
 from app.services.room_connections import close_replaced_socket, remove_connection, send_to_room
 from app.services.perf_telemetry import telemetry
+from app.services.room_question_cache import RoomQuestionCache
 from app.services.game_recovery import (
     GamePlayer, GameRoom, RoomIdentity, ClosedRoomRetention, RecoveryBase,
     backfill_room_identities, backfill_closed_room_retention,
@@ -283,6 +284,7 @@ def release_features():
 rooms={}; scores={}; current_question_index={}; answered_players={}; room_quiz_map={}; room_host_map={}; answer_stats_map={}; waiting_next_question={}; game_tasks={}; question_start_time={}
 game_phase={}; remaining_seconds={}; question_deadline={}
 room_instance_map={}
+room_question_cache=RoomQuestionCache()
 pending_answers={}
 pending_host_transitions={}
 closed_room_cleanup_task=None
@@ -450,10 +452,12 @@ def serialize_question(q):
 def get_room_questions(room_pin):
     quiz_id=room_quiz_map.get(room_pin)
     if not quiz_id: return []
-    with telemetry.measure('questions_db'):
-        with db_session() as db:
-            qs=db.query(Question).filter(Question.quiz_id==quiz_id).order_by(Question.id).all()
-            return [serialize_question(q) for q in qs]
+    def load():
+        with telemetry.measure('questions_db'):
+            with db_session() as db:
+                qs=db.query(Question).filter(Question.quiz_id==quiz_id).order_by(Question.id).all()
+                return [serialize_question(q) for q in qs]
+    return room_question_cache.get(room_pin, room_instance_map.get(room_pin), quiz_id, load)
 
 def lock_editable_quiz(db, quiz_id, email):
     quiz = db.query(Quiz).filter(
@@ -782,6 +786,7 @@ async def close_room(room_pin: str, authorization: str | None = Header(default=N
         db.commit()
 
     game_phase[room_pin] = 'closed'
+    room_question_cache.discard(room_pin, room_instance_map.get(room_pin))
     task = game_tasks.pop(room_pin, None)
     if task and not task.done():
         task.cancel()
@@ -1564,6 +1569,9 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
                     continue
                 with telemetry.measure('answer_publish'):
                     await publish_answer(room_pin, clean_name, idx)
+                # Yield only after the durable transition and its publication.
+                # Never suspend while staging or rolling back game state.
+                await asyncio.sleep(0)
     except WebSocketDisconnect:
         pass
     finally:
