@@ -55,3 +55,34 @@ class CliTests(unittest.TestCase):
         with patch.object(sys, "argv", ["cli"]), patch.object(cli, "run") as run, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(), 2)
             run.assert_not_called()
+
+    def test_bad_contract_prevents_connection(self):
+        with (patch.object(cli, "load_contract", side_effect=MetadataError("synthetic-secret")),
+              patch.object(cli, "_engine") as engine,
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(cli.run(), 2)
+        engine.assert_not_called()
+        self.assertNotIn("synthetic-secret", output.getvalue())
+
+    def test_cleanup_failure_overrides_pass(self):
+        engine = MagicMock()
+        engine.dispose.side_effect = RuntimeError("synthetic-secret")
+        with (patch.object(cli, "load_contract", return_value={}),
+              patch.object(cli, "_engine", return_value=engine),
+              patch.object(cli, "inspect_schema", return_value={}),
+              patch.object(cli, "validate", return_value=Comparison(1, ())),
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(cli.run(), 3)
+        self.assertNotIn("synthetic-secret", output.getvalue())
+        self.assertNotIn('"status": "PASS"', output.getvalue())
+
+    def test_engine_security_options(self):
+        with (patch.dict(os.environ, {"SCHEMA_VALIDATION_DB_URL":
+                    "postgresql://audit:p@invalid.example/db"}, clear=True),
+              patch.object(cli, "create_engine") as create):
+            cli._engine()
+        kwargs = create.call_args.kwargs
+        self.assertEqual(kwargs["connect_args"], {"connect_timeout": 5, "sslmode": "verify-full"})
+        self.assertIs(kwargs["poolclass"], cli.NullPool)
+        self.assertFalse(kwargs["echo"])
+        self.assertTrue(kwargs["hide_parameters"])
