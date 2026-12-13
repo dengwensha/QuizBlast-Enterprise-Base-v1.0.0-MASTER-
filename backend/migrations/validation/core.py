@@ -12,6 +12,7 @@ class MetadataError(ValueError):
 class SectionSpec:
     keys: tuple[str, ...]
     fields: frozenset[str]
+    allow_empty_keys: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,9 @@ def _index(rows, spec):
             raise MetadataError("Invalid metadata fields")
         _canonical(row)
         key = tuple(row[k] for k in spec.keys)
-        if any(type(v) is not str or not v.strip() for v in key):
+        if any(type(v) is not str or (not v.strip() and
+               not (v == "" and k in spec.allow_empty_keys))
+               for k, v in zip(spec.keys, key)):
             raise MetadataError("Invalid metadata identity")
         if key in result:
             raise MetadataError("Duplicate metadata identity")
@@ -86,7 +89,9 @@ def compare(expected, actual, specs):
                 len(set(spec.keys)) != len(spec.keys) or
                 type(spec.fields) is not frozenset or
                 any(type(f) is not str or not f for f in spec.fields) or
-                not set(spec.keys).issubset(spec.fields)):
+                not set(spec.keys).issubset(spec.fields) or
+                type(spec.allow_empty_keys) is not frozenset or
+                not spec.allow_empty_keys.issubset(spec.keys)):
             raise MetadataError("Invalid section specifications")
     for inventory in (expected, actual):
         if type(inventory) is not dict or set(inventory) != set(specs):
