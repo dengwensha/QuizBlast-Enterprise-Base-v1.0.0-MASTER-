@@ -21,7 +21,8 @@ LAYOUT = {
     "extensions": ("extname", "extname extversion"),
     "additional_relations": ("schema_name relation_name", "schema_name relation_name relation_type"),
 }
-SPECS = {name: SectionSpec(tuple(keys.split()), frozenset(fields.split()))
+SPECS = {name: SectionSpec(tuple(keys.split()), frozenset(fields.split()),
+                           frozenset({"identity_arguments"}) if name == "functions" else frozenset())
          for name, (keys, fields) in LAYOUT.items()}
 BOOL_FIELDS = frozenset("not_null validated deferrable initially_deferred is_primary is_unique is_valid is_ready cycle security_definer".split())
 INT_FIELDS = frozenset("ordinal_position start_value min_value max_value increment_by cache_size".split())
