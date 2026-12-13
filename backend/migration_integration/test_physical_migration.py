@@ -12,7 +12,7 @@ from sqlalchemy.pool import NullPool
 
 from migration_integration.runner import (
     IsolationError, apply_baseline, configuration, isolated_transaction,
-    load_revision, verify_connection,
+    load_revision, run_versioned_baseline, verify_connection,
 )
 from migrations.validation.postgres_inspector import inspect_schema
 from migrations.validation.quizblast_profile import load_contract, validate
@@ -30,14 +30,65 @@ class PhysicalMigrationTests(unittest.TestCase):
         with isolated_transaction() as conn:
             self.assertEqual(dict(conn.execute(query).tuples().all()), {})
         print("PASS: isolated PostgreSQL 16 and empty public relations")
-        apply_baseline()
+        self.check_transaction_rollback()
+        self.assertEqual(run_versioned_baseline(), 110)
+        self.check_version_state()
+        self.assertEqual(run_versioned_baseline(), 0)
+        self.check_version_state()
+        print("PASS: Alembic upgrade and repeated upgrade revision lifecycle")
         with isolated_transaction() as conn:
             counts = dict(conn.execute(query).tuples().all())
             self.assertEqual(counts, {"r": 25, "i": 54, "S": 5})
         print("PASS: baseline physical relations: tables=25 indexes=54 sequences=5")
         self.check_schema_equivalence()
         self.check_negative_cases()
+        self.check_version_state()
         self.check_schema_equivalence()
+
+
+    def check_transaction_rollback(self):
+        before = self.inspect_actual()
+        with self.assertRaises(DBAPIError) as caught:
+            run_versioned_baseline(inject_failure=True)
+        self.assertEqual(caught.exception.orig.pgcode, "22012")
+        after = self.inspect_actual()
+        self.assertTrue(validate(before, after).passed)
+        with isolated_transaction() as conn:
+            self.assertIsNone(conn.execute(text(
+                "SELECT pg_catalog.to_regnamespace('qb_test_version')"
+            )).scalar_one())
+            self.assertEqual(conn.execute(text("""
+                SELECT count(*) FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='public'
+            """)).scalar_one(), 0)
+        print("PASS: injected SQLSTATE 22012 after ten baseline DDL statements")
+        print("PASS: full DDL and version schema rollback; initial inventory preserved")
+
+    def check_version_state(self):
+        with isolated_transaction() as conn:
+            self.assertEqual(conn.execute(text("""
+                SELECT version_num FROM qb_test_version.alembic_version
+            """)).scalars().all(), ["0001_baseline"])
+            ctx = MigrationContext.configure(
+                conn, opts={"version_table_schema": "qb_test_version"}
+            )
+            self.assertEqual(ctx.get_current_heads(), ("0001_baseline",))
+            self.assertEqual(conn.execute(text("""
+                SELECT c.relname, c.relkind::text
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='qb_test_version'
+                ORDER BY c.relname
+            """)).tuples().all(), [
+                ("alembic_version", "r"), ("alembic_version_pkc", "i"),
+            ])
+            self.assertEqual(conn.execute(text("""
+                SELECT column_name, data_type, character_maximum_length, is_nullable
+                FROM information_schema.columns
+                WHERE table_schema='qb_test_version' AND table_name='alembic_version'
+            """)).tuples().all(), [("version_num", "character varying", 32, "NO")])
+        print("PASS: dedicated Alembic version table and revision verified")
 
     def inspect_actual(self):
         url, marker = configuration()
