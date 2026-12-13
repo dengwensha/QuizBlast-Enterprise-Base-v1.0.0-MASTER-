@@ -36,10 +36,11 @@ QUERIES = MappingProxyType({
         FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_class s ON s.oid=d.objid
         JOIN pg_catalog.pg_namespace ns ON ns.oid=s.relnamespace
         JOIN pg_catalog.pg_class t ON t.oid=d.refobjid
+        JOIN pg_catalog.pg_namespace nt ON nt.oid=t.relnamespace
         JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=d.refobjsubid
         WHERE d.classid='pg_catalog.pg_class'::regclass
           AND d.refclassid='pg_catalog.pg_class'::regclass AND d.objsubid=0
-          AND ns.nspname='public' AND s.relkind='S' AND d.deptype IN ('a','i')""",
+          AND ns.nspname='public' AND nt.nspname='public' AND s.relkind='S' AND d.deptype IN ('a','i')""",
     "triggers": """SELECT c.relname AS table_name, t.tgname AS trigger_name,
         pg_catalog.pg_get_triggerdef(t.oid) AS definition
         FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
