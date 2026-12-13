@@ -1,0 +1,161 @@
+name: Migration Foundation Security
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migration-foundation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  migration-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+
+      - name: Select pinned migration dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          required = {
+              "alembic",
+              "mako",
+              "markupsafe",
+              "sqlalchemy",
+              "typing_extensions",
+              "greenlet",
+          }
+
+          selected = {}
+
+          for line in Path(
+              "backend/requirements.txt"
+          ).read_text().splitlines():
+              name, separator, version = line.partition("==")
+              key = name.strip().lower()
+
+              if key in required:
+                  assert separator and version.strip(), \
+                      "Unpinned migration dependency"
+                  assert key not in selected, \
+                      "Duplicate migration dependency"
+                  selected[key] = line
+
+          assert set(selected) == required, \
+              "Migration dependency inventory mismatch"
+
+          output = Path(os.environ["RUNNER_TEMP"]) / \
+              "qb-migration-requirements.txt"
+
+          output.write_text(
+              "\n".join(selected.values()) + "\n"
+          )
+
+          print("PASS: six pinned migration dependencies")
+          PY
+
+      - name: Install migration dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install \
+            --disable-pip-version-check \
+            --no-deps \
+            -r "$RUNNER_TEMP/qb-migration-requirements.txt"
+
+          python -m pip check
+
+      - name: Verify database-free test environment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python - <<'PY'
+          import os
+
+          for name in (
+              "DATABASE_URL",
+              "MIGRATION_DB_URL",
+          ):
+              assert name not in os.environ, \
+                  "Unexpected database configuration"
+
+          print("PASS: no database credentials configured")
+          PY
+
+      - name: Run migration security tests
+        run: |
+          python -m unittest discover \
+            -s backend/migration_tests \
+            -p 'test_*.py' -v
+
+      - name: Verify Alembic CLI inspection
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python -m alembic --version
+          python -m alembic -c alembic.ini heads
+          python -m alembic -c alembic.ini history
+
+          echo "PASS: database-free CLI inspection"
+
+      - name: Verify Alembic CLI rejects database execution
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          output="$(mktemp)"
+          trap 'rm -f "$output"' EXIT
+
+          reject() {
+            local expected="$1"
+            shift
+
+            if "$@" > "$output" 2>&1; then
+              echo "FAIL: migration command unexpectedly succeeded"
+              exit 1
+            fi
+
+            if ! grep -Fq "$expected" "$output"; then
+              echo "FAIL: expected rejection reason not found"
+              exit 1
+            fi
+
+            echo "PASS: expected migration rejection"
+          }
+
+          reject "MIGRATION_DB_URL is required" \
+            python -m alembic -c alembic.ini current
+
+          reject "MIGRATION_DB_URL is required" \
+            env DATABASE_URL=postgresql://runtime:synthetic@invalid.example/test \
+            python -m alembic -c alembic.ini upgrade head
+
+          reject "Database migrations are disabled in Foundation phase" \
+            env MIGRATION_DB_URL=postgresql://migrator:synthetic@invalid.example/test \
+            python -m alembic -c alembic.ini upgrade head
+
+          reject "Offline SQL generation is disabled" \
+            python -m alembic -c alembic.ini upgrade head --sql
