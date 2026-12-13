@@ -1,14 +1,17 @@
 """Disposable CI PostgreSQL migration harness; never import production env.py."""
 import hashlib
-import importlib.util
 import os
 import re
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from alembic import command
+from alembic.config import Config
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
 
@@ -92,3 +95,52 @@ def apply_baseline():
         context = MigrationContext.configure(conn)
         with Operations.context(context):
             revision["upgrade"]()
+
+
+# The generated environment is test-only and uses the already guarded connection.
+# No URL or production env.py is involved.
+TEST_ENV = """from alembic import context
+connection = context.config.attributes["connection"]
+context.configure(connection=connection, version_table_schema="qb_test_version",
+                  transactional_ddl=True)
+with context.begin_transaction():
+    context.run_migrations()
+"""
+
+
+def run_versioned_baseline(*, inject_failure=False):
+    """Exercise Alembic command.upgrade and its real revision bookkeeping."""
+    revision = load_revision()
+    data = REVISION.read_bytes()
+    if hashlib.sha256(data).hexdigest() != DIGEST:
+        raise IsolationError("Baseline integrity mismatch")
+    with TemporaryDirectory(prefix="qb-alembic-") as root:
+        scripts = Path(root)
+        (scripts / "versions").mkdir()
+        (scripts / "versions" / REVISION.name).write_bytes(data)
+        (scripts / "env.py").write_text(TEST_ENV, encoding="utf-8")
+        config = Config()
+        config.set_main_option("script_location", str(scripts))
+        with isolated_transaction() as conn:
+            conn.execute(text("CREATE SCHEMA IF NOT EXISTS qb_test_version"))
+            config.attributes["connection"] = conn
+            completed = []
+            statements = set(revision["DDL"])
+
+            @event.listens_for(conn, "after_cursor_execute")
+            def track(connection, cursor, statement, parameters, context, executemany):
+                if statement in statements:
+                    completed.append(statement)
+                    if inject_failure and len(completed) == 10:
+                        # Actual PostgreSQL error after ten successful baseline DDLs.
+                        cursor.execute("SELECT 1 / 0")
+
+            try:
+                command.upgrade(config, "0001_baseline")
+                if inject_failure:
+                    raise AssertionError("Fault injection was not reached")
+                if len(completed) not in (0, len(revision["DDL"])):
+                    raise AssertionError("Incomplete baseline execution")
+                return len(completed)
+            finally:
+                event.remove(conn, "after_cursor_execute", track)
