@@ -50,10 +50,9 @@ class ProfileTests(unittest.TestCase):
     def test_extra_function(self):
         self.actual["functions"].append({"function_name": "f", "function_kind": "f",
                                          "identity_arguments": "", "security_definer": False})
-        # Empty signatures are valid PostgreSQL metadata but not yet supported
-        # by the generic nonempty identity rule: fail closed, never PASS.
-        with self.assertRaises(MetadataError):
-            profile.validate(self.expected, self.actual)
+        result = profile.validate(self.expected, self.actual)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.differences[0].kind, "UNEXPECTED")
 
     def test_duplicate_json(self):
         with self.assertRaises(MetadataError):
