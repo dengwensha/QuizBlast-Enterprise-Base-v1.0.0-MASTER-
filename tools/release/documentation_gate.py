@@ -9,13 +9,21 @@ import subprocess
 import sys
 
 
-VERSION = "1.0"
+VERSION = "1.1"
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 UNKNOWN = "Doğrulanamadı"
 REF_HEADING = "## Git referansları"
 STATUS_HEADING = "## GitHub durumu"
 MANUAL_HEADING = "## Kararlar ve saha kanıtları"
 TEMPLATE = Path(__file__).resolve().parents[2] / "docs/releases/weekly-report-template.md"
+CI_HEADER = "| Commit SHA | GitHub Actions koşusu | Sonuç |"
+DECISION_HEADER = "| Konu | Karar veya durum | Onaylayan | Tarih | Kanıt |"
+REQUIRED_DECISIONS = (
+    "Sürüm kararı, risk, kapsam ve öncelik",
+    "Fiziksel test",
+    "Arşiv ve dal silme onayı",
+    "Render deployment SHA ve imaj digest’i",
+)
 
 
 def command(*args):
@@ -62,7 +70,7 @@ def github_records(path):
 
 def ci_rows(commits):
     rows = [
-        "| Commit SHA | GitHub Actions koşusu | Sonuç |",
+        CI_HEADER,
         "| --- | --- | --- |",
     ]
     for sha in dict.fromkeys(commits):
@@ -119,6 +127,53 @@ def generate(branch, tag):
     ])
 
 
+def table_rows(lines, header, width):
+    if lines.count(header) != 1:
+        raise ValueError(f"Zorunlu rapor tablosu eksik veya yinelenmiş — {header}")
+    rows = []
+    start = lines.index(header) + 2
+    for line in lines[start:]:
+        if not line.startswith("|"):
+            break
+        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
+        if not line.endswith("|") or len(cells) != width or not all(cells):
+            raise ValueError(f"Eksik veya hatalı rapor satırı — {header}")
+        rows.append(cells)
+    return rows
+
+
+def verify_status(lines, commits):
+    for label, value in (
+        ("Uzak dal", r"\d+"),
+        ("Açık PR", r"\d+ \(taslak: \d+\)"),
+        ("Açık issue", r"\d+"),
+    ):
+        matching = [line for line in lines if line.startswith(f"- {label}:")]
+        if len(matching) != 1 or not re.fullmatch(f"- {label}: {value}", matching[0]):
+            raise ValueError(f"GitHub durum kaydı eksik veya hatalı — {label}")
+    rows = table_rows(lines, CI_HEADER, 3)
+    if {sha for sha, _, _ in rows} != commits:
+        raise ValueError("GitHub Actions kayıtları raporlanan commit SHA’larını kapsamıyor.")
+    for _, run, result in rows:
+        if result.casefold() == UNKNOWN.casefold():
+            continue
+        if run == "—" or result == "—":
+            raise ValueError("GitHub Actions koşusu veya sonucu eksik.")
+
+
+def verify_decisions(lines):
+    rows = table_rows(lines, DECISION_HEADER, 5)
+    for topic in REQUIRED_DECISIONS:
+        matching = [row[1:] for row in rows if row[0] == topic]
+        if len(matching) != 1:
+            raise ValueError(f"Karar kaydı eksik veya yinelenmiş — {topic}")
+        decision, approver, date, evidence = matching[0]
+        if decision.casefold() == UNKNOWN.casefold():
+            continue
+        if any(value == "—" for value in (decision, approver, date, evidence)):
+            raise ValueError(f"Karar kaydının zorunlu alanları eksik — {topic}")
+
+
 def verify(report, branch, tag, now):
     lines = report.splitlines()
     timestamps = [line.removeprefix("Üretim zamanı (UTC): ") for line in lines
@@ -133,9 +188,15 @@ def verify(report, branch, tag, now):
         raise ValueError("Raporda Git referansları, GitHub durumu ve karar bölümü bulunmalı.")
     begin, status, manual = (lines.index(heading)
                              for heading in (REF_HEADING, STATUS_HEADING, MANUAL_HEADING))
-    expected = reference_rows(remote_refs(branch, tag), branch, tag)
+    refs = remote_refs(branch, tag)
+    expected = reference_rows(refs, branch, tag)
     if not begin < status < manual or lines[begin + 1:status] != ["", *expected, ""]:
         raise ValueError("Rapordaki Git referansları güncel origin SHA’larıyla eşleşmiyor.")
+    release = f"refs/tags/{tag}"
+    verify_status(lines[status + 1:manual], {
+        refs["refs/heads/main"], refs[f"refs/heads/{branch}"], refs.get(release + "^{}", refs[release]),
+    })
+    verify_decisions(lines[manual + 1:])
     return 2 if re.search(UNKNOWN, report, re.IGNORECASE) else 0
 
 

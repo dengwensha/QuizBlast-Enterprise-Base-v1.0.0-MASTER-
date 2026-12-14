@@ -31,8 +31,20 @@ class DocumentationGateTests(unittest.TestCase):
             *gate.reference_rows(REFS, BRANCH, RELEASE),
             "",
             gate.STATUS_HEADING,
+            "- Uzak dal: 2",
+            "- Açık PR: 1 (taslak: 0)",
+            "- Açık issue: 2",
+            "",
+            gate.CI_HEADER,
+            "| --- | --- | --- |",
+            f"| {MAIN} | [#42](https://example.com/actions/runs/42) | success |",
+            f"| {ACTIVE} | [#43](https://example.com/actions/runs/43) | success |",
+            "",
             gate.MANUAL_HEADING,
-            "| Fiziksel test | PASS |",
+            gate.DECISION_HEADER,
+            "| --- | --- | --- | --- | --- |",
+            *(f"| {topic} | PASS | Reviewer | 2026-12-14 | Test kaydı |"
+              for topic in gate.REQUIRED_DECISIONS),
         ])
 
     @patch.object(gate, "command")
@@ -57,6 +69,10 @@ class DocumentationGateTests(unittest.TestCase):
         self.assertIn(f"{TAG} | {MAIN}", report)
         self.assertIn(f"{ACTIVE} | [#42]", report)
         self.assertIn(gate.UNKNOWN, report)
+        with patch.object(gate, "remote_refs", return_value=REFS):
+            self.assertEqual(
+                gate.verify(report, BRANCH, RELEASE, datetime.now(timezone.utc)), 2,
+            )
 
     @patch.object(gate, "remote_refs", return_value=REFS)
     def test_passes_fresh_and_marks_unknown_evidence_conditional(self, _):
@@ -64,6 +80,20 @@ class DocumentationGateTests(unittest.TestCase):
         self.assertEqual(
             gate.verify(self.report.replace("PASS", gate.UNKNOWN), BRANCH, RELEASE, self.now), 2,
         )
+
+    @patch.object(gate, "remote_refs", return_value=REFS)
+    def test_blocks_empty_or_incomplete_required_sections(self, _):
+        lines = self.report.splitlines()
+        for report in (
+            "\n".join(lines[:lines.index(gate.STATUS_HEADING) + 1] + [gate.MANUAL_HEADING]),
+            "\n".join(lines[:lines.index(gate.MANUAL_HEADING) + 1]),
+            self.report.rsplit("\n", 1)[0],
+            self.report.replace("- Açık issue: 2", ""),
+            self.report.replace(f"| {ACTIVE} |", f"| {MAIN} |"),
+            self.report.replace(" | Reviewer |", " | — |"),
+        ):
+            with self.subTest(report=report), self.assertRaises(ValueError):
+                gate.verify(report, BRANCH, RELEASE, self.now)
 
     @patch.object(gate, "remote_refs", return_value=REFS)
     def test_blocks_stale_and_future_reports(self, _):
