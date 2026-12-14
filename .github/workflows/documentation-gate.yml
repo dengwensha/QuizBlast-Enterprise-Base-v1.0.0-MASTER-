@@ -1,0 +1,39 @@
+name: Documentation Gate
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/documentation-gate.yml
+      - docs/releases/weekly-report-template.md
+      - tools/release/**
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Run Documentation Gate regression tests
+        run: python3 -m unittest discover -s tools/release -p 'test_*.py' -v
+      - name: Generate and verify a report against GitHub
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ACTIVE_BRANCH: ${{ github.event.pull_request.head.ref }}
+          RELEASE_TAG: g11-live-2026-12-12
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/quizblast-weekly-report.md"
+          python3 tools/release/documentation_gate.py generate \
+            --branch "$ACTIVE_BRANCH" --tag "$RELEASE_TAG" > "$report"
+          result=0
+          python3 tools/release/documentation_gate.py verify \
+            --branch "$ACTIVE_BRANCH" --tag "$RELEASE_TAG" "$report" || result=$?
+          test "$result" -eq 2
