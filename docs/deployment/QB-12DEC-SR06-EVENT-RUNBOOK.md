@@ -4,6 +4,13 @@ Date: 2026-12-08. Event: 2026-12-12. Target 50â€“100 participants; rehearsal 20â
 Status: procedure prepared; physical, target capacity, deployment and operator rehearsal gates OPEN. NO-GO.
 This document supersedes conflicting September configuration descriptions in docs/RELEASE_READINESS.md only for this candidate. It does not authorize deployment.
 
+## Post-event deployment hold (SR02-07)
+
+- Keep `feature/G11-FIX03-targeted-answer-ranking` out of REL-05 deletion until the Render branch change and live SHA are verified.
+- Do not use **Deploy latest commit** on `quizblast-enterprise-temp`. The configured branch points to `2c8014f`, while the verified live deployment runs `4495d8a`. Keep automatic deployment off.
+- Handle any change to the Render branch in a separate maintenance window. Record the live commit before and after the change.
+- [Operational tracking](https://github.com/dengwensha/QuizBlast-Enterprise-Base-v1.0.0-MASTER-/issues/6)
+
 ## 1. Traceability and freeze
 
 - First physical candidate: 9b3d6a60a3a9070c9ee74486370d8fc4d9da5ffa.
