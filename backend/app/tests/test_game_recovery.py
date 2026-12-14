@@ -1003,6 +1003,80 @@ class AnswerPublicationTargetingTests(unittest.IsolatedAsyncioTestCase):
             })
 
 
+class AnswerPublicationFairnessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_answer_publication_yields_after_complete_ordered_batch(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock, patch
+        from app import main as m
+
+        pin, instance, player = '987654', 'test-instance', 'Ada'
+        observed = []
+        ready_task = None
+
+        async def record_ready_work():
+            observed.append('ready-work')
+
+        async def receive():
+            nonlocal ready_task
+            if ready_task is None:
+                ready_task = asyncio.create_task(record_ready_work())
+                return {'type': 'answer', 'index': 0, 'answer': 0}
+            observed.append('next-receive')
+            raise m.WebSocketDisconnect()
+
+        async def send(payload):
+            observed.append(payload)
+
+        async def broadcast(room_pin, payload):
+            self.assertEqual(room_pin, pin)
+            observed.append(payload)
+
+        def commit(room_pin):
+            self.assertEqual(room_pin, pin)
+            pending = m.pending_answers.pop(room_pin)
+            m.answered_players[room_pin].add(player)
+            m.scores[room_pin][player] = pending['points']
+            observed.append('committed')
+
+        socket = Mock(headers={}, query_params={'instance': instance})
+        socket.accept = AsyncMock()
+        socket.receive_json = AsyncMock(side_effect=receive)
+        socket.send_json = AsyncMock(side_effect=send)
+
+        with patch.multiple(
+            m,
+            rooms={pin: []},
+            room_instance_map={pin: instance},
+            scores={pin: {}},
+            answered_players={pin: set()},
+            game_phase={pin: 'question'},
+            current_question_index={pin: 0},
+            question_start_time={pin: 100},
+            question_deadline={pin: 115},
+            pending_answers={},
+            pending_host_transitions={},
+            admit_quiz_player=Mock(return_value=(player, None, False, None)),
+            get_room_questions=Mock(return_value=[{'time': 15, 'correct': 0}]),
+            send_current_state=AsyncMock(),
+            broadcast_players=AsyncMock(),
+            safe_broadcast_json=AsyncMock(side_effect=broadcast),
+            commit_pending_answer=Mock(side_effect=commit),
+        ), patch.object(m.time, 'time', return_value=112):
+            try:
+                await m.websocket_endpoint(socket, pin, player)
+                self.assertEqual(observed, [
+                    'committed',
+                    {'type': 'answer_status', 'index': 0, 'status': 'accepted'},
+                    {'type': 'answer_count', 'count': 1, 'total': 1},
+                    {'type': 'leaderboard', 'scores': [(player, 130)]},
+                    'ready-work',
+                    'next-receive',
+                ])
+            finally:
+                if ready_task is not None:
+                    await ready_task
+
+
 class StartGameRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_failure_preserves_state_and_allows_same_room_retry(self):
         import asyncio
