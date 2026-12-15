@@ -1,0 +1,103 @@
+name: QuizBlast isolated capacity
+on:
+  push:
+    branches: ['test/QB-REL-01-isolated-capacity']
+    paths: ['.github/workflows/qb-isolated-capacity.yml']
+permissions:
+  contents: read
+concurrency: qb-rel-01-isolated-capacity
+jobs:
+  capacity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'a7feda39e870268ab1265116dfc2c2c3c767dbd9'
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install client dependency
+        run: python -m pip install 'websockets==16.0'
+      - name: Verify clock and run acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          tempdir="$(mktemp -d)"
+          trap 'rm -rf "$tempdir"' EXIT
+          cat > "$tempdir/prepare.py" <<'PY'
+          import asyncio
+          import json
+          import secrets
+          import time
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from websockets.asyncio.client import connect
+          
+          ORIGIN = "https://quizblast-perf-a7feda3.onrender.com"
+          SOCKET = ORIGIN.replace("https:", "wss:")
+          ROOT = Path(__file__).parent
+          
+          def api(path, data=None, token=None):
+              body = json.dumps(data).encode() if data is not None else None
+              headers = {"Content-Type": "application/json"}
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              with urlopen(Request(ORIGIN + "/api" + path, data=body, headers=headers), timeout=15) as response:
+                  return json.load(response)
+          
+          async def receive(ws, match):
+              async with asyncio.timeout(8):
+                  while True:
+                      event = json.loads(await ws.recv())
+                      if match(event):
+                          return event
+          
+          async def measure(credentials):
+              token = api("/auth/login", credentials)["access_token"]
+              quiz = api("/quizzes", {"title":"Synthetic clock verification"}, token)["id"]
+              api(f"/quizzes/{quiz}/questions", {"question":"Clock verification", "options":["A","B","C","D"], "correct":0,"time":30}, token)
+              pin = api(f"/create-room/{quiz}", {}, token)["room_pin"]
+              instance = api(f"/room-instance/{pin}")["instance_id"]
+              def url(name):
+                  return f"{SOCKET}/ws/{pin}/{name}?instance={instance}"
+              try:
+                  async with (connect(url("HOST"), subprotocols=["quizblast-host",token], open_timeout=12) as host,
+                              connect(url("CLOCK-READY"), open_timeout=12) as player):
+                      await receive(player, lambda e:e.get("type")=="player_session")
+                      result = await asyncio.to_thread(api, f"/start-game/{pin}", {}, token)
+                      if result.get("status") != "started":
+                          raise RuntimeError(f"Start refused: {result.get('status')}")
+                      await receive(host, lambda e:e.get("type")=="question")
+                      async def sample(index):
+                          sent = time.time()
+                          async with connect(url(f"CLOCK-{index}"),open_timeout=12) as ws:
+                              event = await receive(ws,lambda e:e.get("type")=="question" and e.get("is_snapshot"))
+                              received = time.time()
+                          return (event["server_time_epoch"]-received)*1000, (event["server_time_epoch"]-sent)*1000
+                      samples = await asyncio.gather(*(sample(i) for i in range(5)))
+                      lower, upper = max(x[0] for x in samples), min(x[1] for x in samples)
+                      if lower > upper:
+                          raise RuntimeError("Clock offset intervals do not overlap")
+                      bound = max(abs(lower),abs(upper))
+                      print(json.dumps({"offset_lower_ms":round(lower,2),"offset_upper_ms":round(upper,2),"clock_error_bound_ms":round(bound+2,2),"samples":len(samples)}))
+              finally:
+                  api(f"/end-game/{pin}", {}, token)
+          
+          path = ROOT / "host.json"
+          assert api("/release-features") == {"poll_enabled": False}
+          if not path.exists():
+              creds = {"email":f"perf-{secrets.token_hex(6)}@example.test","password":"Aa9!" + secrets.token_urlsafe(30)}
+              api("/auth/register", creds)
+              path.touch(mode=0o600, exist_ok=False)
+              path.write_text(json.dumps(creds))
+          asyncio.run(measure(json.loads(path.read_text())))
+          PY
+          python "$tempdir/prepare.py" | tee "$tempdir/clock.json"
+          readarray -t settings < <(python -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); c=json.loads((p/"host.json").read_text()); print(c["email"], c["password"], json.loads((p/"clock.json").read_text())["clock_error_bound_ms"], sep="\n")' "$tempdir")
+          export QB_PERF_EMAIL="${settings[0]}" QB_PERF_PASSWORD="${settings[1]}"
+          clock="${settings[2]}"
+          echo "Acceptance begin $(date -u +%FT%TZ)"
+          python tools/perf/quiz_load.py --origin https://quizblast-perf-a7feda3.onrender.com --isolated-test-confirmed --clocks-synchronized --clock-error-ms "$clock" --players 100 --questions 10 --seconds 15 --reconnect-players 20 --reconnect-mode abort
+          echo "Acceptance end $(date -u +%FT%TZ)"
