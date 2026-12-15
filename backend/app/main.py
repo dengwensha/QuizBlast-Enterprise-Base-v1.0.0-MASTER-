@@ -1,5 +1,6 @@
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Header, UploadFile, File, HTTPException, Request
+from starlette.websockets import WebSocketState
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, Boolean, String, ForeignKey, DateTime, inspect, text, or_, and_
@@ -1516,7 +1517,8 @@ async def websocket_endpoint(websocket: WebSocket, room_pin:str, player_name:str
             telemetry.observe('ws_entry_to_ready', elapsed)
             if returning_player:
                 telemetry.observe('ws_returning_entry_to_ready', elapsed)
-        while True:
+        # A concurrent broadcast or session replacement can close this socket.
+        while websocket.application_state is WebSocketState.CONNECTED:
             data=await websocket.receive_json()
             if not isinstance(data, dict): continue
             if data.get('type')=='answer':
