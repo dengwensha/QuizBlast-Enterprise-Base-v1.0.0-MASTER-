@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '2c44e3b9419e38ba67bdb87b8e8f9baea4717211'
+          ref: 'ddaa6c38d63ac6d9f13a4ecefc21487c7b7b7cac'
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -103,14 +103,43 @@ jobs:
           from pathlib import Path
           path = Path("tools/perf/quiz_load.py")
           source = path.read_text()
-          hook = "        http_ms.append((time.monotonic() - start) * 1000)\n"
-          assert source.count(hook) == 1
-          diagnostic = """        parts = path.strip("/").split("/")
-                  operation = parts[0] + ("/questions" if parts[-1] == "questions" else "/login" if path == "/auth/login" else "")
-                  print(json.dumps({"http_operation": operation, "http_method": method, "http_elapsed_ms": round(http_ms[-1], 1)}))
+          run_hook = "async def run(args):"
+          body_hook = "            result = json.load(response)\n"
+          timing_hook = "        http_ms.append((time.monotonic() - start) * 1000)\n"
+          assert all(source.count(hook) == 1 for hook in (run_hook, body_hook, timing_hook))
+          setup = """import http.client
+          import threading
+          
+          _http_diagnostics = threading.local()
+          _original_https_connect = http.client.HTTPSConnection.connect
+          
+          def _diagnostic_connect(connection):
+              started = time.monotonic()
+              try:
+                  return _original_https_connect(connection)
+              finally:
+                  _http_diagnostics.connect_ms = (time.monotonic() - started) * 1000
+          
+          http.client.HTTPSConnection.connect = _diagnostic_connect
+          
           """
-          diagnostic = "\n".join(line.removeprefix("          ") for line in diagnostic.split("\n"))
-          path.write_text(source.replace(hook, hook + diagnostic))
+          body = "            server_timing = response.headers.get('Server-Timing', '')\n"
+          diagnostic = """        if path.startswith('/next-question/'):
+                      connection_ms = getattr(_http_diagnostics, 'connect_ms', None)
+                      timings = [field.strip().split('=', 1)[1] for field in server_timing.split(',') if field.strip().startswith('quiz-advance;dur=')]
+                      server_ms = float(timings[0]) if timings else None
+                      print(json.dumps({
+                          'http_operation': 'next-question',
+                          'http_elapsed_ms': round(http_ms[-1], 2),
+                          'https_connect_ms': round(connection_ms, 2) if connection_ms is not None else None,
+                          'server_elapsed_ms': server_ms,
+                          'remaining_ms': round(http_ms[-1] - connection_ms - server_ms, 2)
+                              if connection_ms is not None and server_ms is not None else None,
+                      }))
+          """
+          path.write_text(source.replace(run_hook, setup + run_hook)
+                          .replace(body_hook, body_hook + body)
+                          .replace(timing_hook, timing_hook + diagnostic))
           PY
           run_rc=0
           python tools/perf/quiz_load.py --origin https://quizblast-perf-a7feda3.onrender.com --isolated-test-confirmed --clocks-synchronized --clock-error-ms "$clock" --players 100 --questions 10 --seconds 15 --reconnect-players 20 --reconnect-mode abort | tee "$tempdir/acceptance.jsonl" || run_rc=$?
