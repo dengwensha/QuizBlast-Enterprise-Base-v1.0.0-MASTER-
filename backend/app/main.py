@@ -1,6 +1,7 @@
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Header, UploadFile, File, HTTPException, Request
 from starlette.websockets import WebSocketState
+from starlette.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, Boolean, String, ForeignKey, DateTime, inspect, text, or_, and_
@@ -8,7 +9,7 @@ from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from passlib.context import CryptContext
 from jose import jwt
 from datetime import datetime, timedelta, timezone
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import os, random, asyncio, time, uuid, logging
 from sqlalchemy.exc import OperationalError, InterfaceError, TimeoutError as PoolTimeoutError
 
@@ -979,7 +980,9 @@ async def next_question(
     room_pin: str,
     expected_index: int | None = None,
     authorization: str | None = Header(default=None),
+    response: Response = None,
 ):
+    started = time.perf_counter() if telemetry.enabled else None
     email = require_authenticated_email(
         authorization,
         SECRET_KEY,
@@ -1025,6 +1028,8 @@ async def next_question(
 
     target = 'completed' if next_index >= len(questions) else 'question'
     await request_host_transition(room_pin, ('next', next_index, target))
+    if response is not None and started is not None:
+        response.headers['Server-Timing'] = f'quiz-advance;dur={(time.perf_counter() - started) * 1000:.2f}'
     return next_transition_response(next_index, target)
 
 
@@ -1656,17 +1661,22 @@ async def apply_pending_host_transition(room_pin):
                         (remaining_seconds, None), (question_deadline, None)))
     # No await until durable save succeeds; on ambiguous commit retain the
     # intent and replay the absolute transition, not a different game state.
-    persist_loop_transition(room_pin, updates)
+    if advance:
+        with telemetry.measure('advance_request_db'):
+            persist_loop_transition(room_pin, updates)
+    else:
+        persist_loop_transition(room_pin, updates)
     del pending_host_transitions[room_pin]
     if target == 'completed':
         task = game_tasks.pop(room_pin, None)
         if task and task is not asyncio.current_task() and not task.done():
             task.cancel()
-        await safe_broadcast_json(room_pin, {
-            'type': 'leaderboard',
-            'scores': sorted(scores[room_pin].items(), key=lambda x: x[1], reverse=True),
-        })
-        await safe_broadcast_json(room_pin, {'type': 'game_over'})
+        with telemetry.measure('advance_final_ws') if advance else nullcontext():
+            await safe_broadcast_json(room_pin, {
+                'type': 'leaderboard',
+                'scores': sorted(scores[room_pin].items(), key=lambda x: x[1], reverse=True),
+            })
+            await safe_broadcast_json(room_pin, {'type': 'game_over'})
     elif target == 'leaderboard':
         await safe_broadcast_json(room_pin, {
             'type': 'game_stage', 'phase': 'leaderboard',
@@ -1797,14 +1807,16 @@ async def send_question(room_pin):
     q=questions[idx]
     question_time=int(q['time'] or 15)
     started_at=time.time()+QUESTION_PREPARATION_SECONDS
-    persist_loop_transition(room_pin, (
-        (answered_players, set()),
-        (answer_stats_map, [0,0,0,0]),
-        (question_start_time, started_at),
-        (remaining_seconds, question_time+QUESTION_PREPARATION_SECONDS),
-        (question_deadline, started_at+question_time),
-    ))
-    await safe_broadcast_json(room_pin, {'type':'question','question':q['question'],'image_url':q.get('image_url'),'image_alt_text':q.get('image_alt_text'),'options':q['options'],'index':idx,'question_count':len(questions),'time':q['time'],'question_duration':question_time,'preparation_remaining':max(0,started_at-time.time()),'deadline_epoch':question_deadline[room_pin],'server_time_epoch':time.time()})
+    with telemetry.measure('advance_prepare_db'):
+        persist_loop_transition(room_pin, (
+            (answered_players, set()),
+            (answer_stats_map, [0,0,0,0]),
+            (question_start_time, started_at),
+            (remaining_seconds, question_time+QUESTION_PREPARATION_SECONDS),
+            (question_deadline, started_at+question_time),
+        ))
+    with telemetry.measure('advance_question_ws'):
+        await safe_broadcast_json(room_pin, {'type':'question','question':q['question'],'image_url':q.get('image_url'),'image_alt_text':q.get('image_alt_text'),'options':q['options'],'index':idx,'question_count':len(questions),'time':q['time'],'question_duration':question_time,'preparation_remaining':max(0,started_at-time.time()),'deadline_epoch':question_deadline[room_pin],'server_time_epoch':time.time()})
 
 
 async def safe_broadcast_json(room_pin, payload):
