@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 'ae928ad05e30406270cbb0fabd40a88456f565e8'
+          ref: '2c44e3b9419e38ba67bdb87b8e8f9baea4717211'
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -99,6 +99,19 @@ jobs:
           export QB_PERF_EMAIL="${settings[0]}" QB_PERF_PASSWORD="${settings[1]}"
           clock="${settings[2]}"
           echo "Acceptance begin $(date -u +%FT%TZ)"
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("tools/perf/quiz_load.py")
+          source = path.read_text()
+          hook = "        http_ms.append((time.monotonic() - start) * 1000)\n"
+          assert source.count(hook) == 1
+          diagnostic = """        parts = path.strip("/").split("/")
+                  operation = parts[0] + ("/questions" if parts[-1] == "questions" else "/login" if path == "/auth/login" else "")
+                  print(json.dumps({"http_operation": operation, "http_method": method, "http_elapsed_ms": round(http_ms[-1], 1)}))
+          """
+          diagnostic = "\n".join(line.removeprefix("          ") for line in diagnostic.split("\n"))
+          path.write_text(source.replace(hook, hook + diagnostic))
+          PY
           run_rc=0
           python tools/perf/quiz_load.py --origin https://quizblast-perf-a7feda3.onrender.com --isolated-test-confirmed --clocks-synchronized --clock-error-ms "$clock" --players 100 --questions 10 --seconds 15 --reconnect-players 20 --reconnect-mode abort | tee "$tempdir/acceptance.jsonl" || run_rc=$?
           echo "Acceptance end $(date -u +%FT%TZ)"
