@@ -232,7 +232,32 @@ while not connected:
         print('Waiting PostgreSQL...', e)
         time.sleep(2)
 
+class QuizHttpTimingMiddleware:
+    """Emit application time for the isolated load runner."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            await self.app(scope, receive, send)
+            return
+
+        started = time.perf_counter()
+
+        async def send_timing(message):
+            if message['type'] == 'http.response.start':
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                headers = [*message.get('headers', ()),
+                           (b'server-timing', f'quiz-app;dur={elapsed_ms:.2f}'.encode('ascii'))]
+                message = {**message, 'headers': headers}
+            await send(message)
+
+        await self.app(scope, receive, send_timing)
+
+
 app=FastAPI()
+if telemetry.enabled:
+    app.add_middleware(QuizHttpTimingMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(CORS_ORIGINS),
