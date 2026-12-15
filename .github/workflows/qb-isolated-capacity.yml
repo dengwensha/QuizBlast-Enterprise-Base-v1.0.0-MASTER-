@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 'a7feda39e870268ab1265116dfc2c2c3c767dbd9'
+          ref: 'ae928ad05e30406270cbb0fabd40a88456f565e8'
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -99,5 +99,21 @@ jobs:
           export QB_PERF_EMAIL="${settings[0]}" QB_PERF_PASSWORD="${settings[1]}"
           clock="${settings[2]}"
           echo "Acceptance begin $(date -u +%FT%TZ)"
-          python tools/perf/quiz_load.py --origin https://quizblast-perf-a7feda3.onrender.com --isolated-test-confirmed --clocks-synchronized --clock-error-ms "$clock" --players 100 --questions 10 --seconds 15 --reconnect-players 20 --reconnect-mode abort
+          run_rc=0
+          python tools/perf/quiz_load.py --origin https://quizblast-perf-a7feda3.onrender.com --isolated-test-confirmed --clocks-synchronized --clock-error-ms "$clock" --players 100 --questions 10 --seconds 15 --reconnect-players 20 --reconnect-mode abort | tee "$tempdir/acceptance.jsonl" || run_rc=$?
           echo "Acceptance end $(date -u +%FT%TZ)"
+          echo "Post-run clock verification"
+          python "$tempdir/prepare.py" | tee "$tempdir/postclock.json"
+          if [[ "$run_rc" -ne 0 ]]; then exit "$run_rc"; fi
+          python - "$tempdir" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          bound = max(json.loads((root / name).read_text())["clock_error_bound_ms"] for name in ("clock.json", "postclock.json"))
+          rows = [json.loads(line) for line in (root / "acceptance.jsonl").read_text().splitlines() if line.startswith("{")]
+          delivery = next(row["question_delivery_p95_ms_estimate"] for row in rows if "question_delivery_p95_ms_estimate" in row)
+          print(json.dumps({"conservative_clock_bound_ms": bound, "question_delivery_upper_p95_ms": round(delivery + bound, 2)}))
+          if delivery + bound >= 1000:
+              raise SystemExit("Post-run clock bound exceeds delivery threshold")
+          PY
