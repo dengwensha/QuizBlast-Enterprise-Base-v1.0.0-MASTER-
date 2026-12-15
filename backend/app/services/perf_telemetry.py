@@ -13,6 +13,8 @@ METRICS = frozenset({
     'ws_snapshot', 'ws_entry_to_ready', 'ws_returning_entry_to_ready',
     'questions_db', 'answer_commit', 'answer_publish',
     'broadcast_roster', 'broadcast_answer_count', 'broadcast_other',
+    'advance_request_db', 'advance_prepare_db', 'advance_question_ws',
+    'advance_final_ws',
 })
 
 
