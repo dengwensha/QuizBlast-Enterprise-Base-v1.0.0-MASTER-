@@ -9,7 +9,7 @@ concurrency: qb-rel-01-isolated-capacity
 jobs:
   capacity:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,77 +94,109 @@ jobs:
               path.write_text(json.dumps(creds))
           asyncio.run(measure(json.loads(path.read_text())))
           PY
-          python "$tempdir/prepare.py" | tee "$tempdir/clock.json"
-          readarray -t settings < <(python -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); c=json.loads((p/"host.json").read_text()); print(c["email"], c["password"], json.loads((p/"clock.json").read_text())["clock_error_bound_ms"], sep="\n")' "$tempdir")
-          export QB_PERF_EMAIL="${settings[0]}" QB_PERF_PASSWORD="${settings[1]}"
-          clock="${settings[2]}"
           echo "Acceptance begin $(date -u +%FT%TZ)"
           python - <<'PY'
           from pathlib import Path
+          
           path = Path("tools/perf/quiz_load.py")
           source = path.read_text()
-          run_hook = "async def run(args):"
-          body_hook = "            result = json.load(response)\n"
-          timing_hook = "        http_ms.append((time.monotonic() - start) * 1000)\n"
-          assert all(source.count(hook) == 1 for hook in (run_hook, body_hook, timing_hook))
-          setup = """import http.client
-          import threading
+          anchor = "    def request(method, path, data=None, token=None):"
+          original = """        start = time.monotonic()
+                  with urlopen(Request(base + args.api_prefix + path, data=body, headers=headers, method=method), timeout=30) as response:
+                      result = json.load(response)
+                  http_ms.append((time.monotonic() - start) * 1000)
+          """
+          setup = """    from http.client import HTTPSConnection
+              from threading import Lock
           
-          _http_diagnostics = threading.local()
-          _original_https_connect = http.client.HTTPSConnection.connect
-          
-          def _diagnostic_connect(connection):
-              started = time.monotonic()
-              try:
-                  return _original_https_connect(connection)
-              finally:
-                  _http_diagnostics.connect_ms = (time.monotonic() - started) * 1000
-          
-          http.client.HTTPSConnection.connect = _diagnostic_connect
+              mode = os.environ['QB_HTTP_CONNECTION_MODE']
+              require(mode in ('fresh', 'reuse'), 'Unknown connection mode')
+              pooled = HTTPSConnection(origin.hostname, origin.port, timeout=30)
+              request_lock = Lock()
           
           """
-          body = "            server_timing = ', '.join(response.headers.get_all('Server-Timing', []))\n"
-          diagnostic = """        parts = path.strip('/').split('/')
-                  operation = parts[0]
-                  if parts[0] == 'auth' and path == '/auth/login':
-                      operation = 'auth/login'
-                  elif parts[0] == 'quizzes' and parts[-1] == 'questions':
-                      operation = 'quizzes/questions'
-                  connection_ms = getattr(_http_diagnostics, 'connect_ms', None)
-                  timings = [field.strip().split('=', 1)[1] for field in server_timing.split(',')
-                             if field.strip().startswith('quiz-app;dur=')]
+          replacement = """        headers['User-Agent'] = 'Python-urllib/3.12'
+                  headers['Connection'] = 'close' if mode == 'fresh' else 'keep-alive'
+                  with request_lock:
+                      connection = HTTPSConnection(origin.hostname, origin.port, timeout=30) if mode == 'fresh' else pooled
+                      start = time.monotonic()
+                      reused = connection.sock is not None
+                      connect_ms = 0.0
+                      try:
+                          if not reused:
+                              connection.connect()
+                              connect_ms = (time.monotonic() - start) * 1000
+                          connection.request(method, args.api_prefix + path, body=body, headers=headers)
+                          with connection.getresponse() as response:
+                              require(200 <= response.status < 300, 'HTTP control request rejected')
+                              result = json.load(response)
+                              timings = [field.strip().split('=', 1)[1]
+                                         for value in response.headers.get_all('Server-Timing', [])
+                                         for field in value.split(',')
+                                         if field.strip().startswith('quiz-app;dur=')]
+                      except BaseException:
+                          connection.close()
+                          raise
+                      finally:
+                          if mode == 'fresh':
+                              connection.close()
+                      total_ms = (time.monotonic() - start) * 1000
+          
+                  http_ms.append(total_ms)
                   server_ms = float(timings[0]) if timings else None
+                  parts = path.strip('/').split('/')
+                  operation = parts[0]
+                  if path == '/auth/login':
+                      operation = 'auth/login'
+                  elif operation == 'quizzes' and parts[-1] == 'questions':
+                      operation = 'quizzes/questions'
                   print(json.dumps({
-                      'http_operation': operation, 'method': method,
-                      'http_elapsed_ms': round(http_ms[-1], 2),
-                      'https_connect_ms': round(connection_ms, 2) if connection_ms is not None else None,
+                      'mode': mode, 'http_operation': operation, 'method': method,
+                      'connection_reused': reused,
+                      'https_connect_ms': round(connect_ms, 2),
                       'server_elapsed_ms': server_ms,
-                      'remaining_ms': round(http_ms[-1] - connection_ms - server_ms, 2)
-                          if connection_ms is not None and server_ms is not None else None,
+                      'http_elapsed_ms': round(total_ms, 2),
+                      'remaining_ms': round(total_ms - connect_ms - server_ms, 2)
+                          if server_ms is not None else None,
                   }), flush=True)
           """
-          path.write_text(source.replace(run_hook, setup + run_hook)
-                          .replace(body_hook, body_hook + body)
-                          .replace(timing_hook, timing_hook + diagnostic))
+          assert source.count(anchor) == source.count(original) == 1
+          path.write_text(source.replace(anchor, setup + anchor).replace(original, replacement))
           PY
-          run_rc=0
-          python tools/perf/quiz_load.py --origin https://quizblast-perf-a7feda3.onrender.com --isolated-test-confirmed --clocks-synchronized --clock-error-ms "$clock" --players 100 --questions 10 --seconds 15 --reconnect-players 20 --reconnect-mode abort | tee "$tempdir/acceptance.jsonl" || run_rc=$?
-          echo "Acceptance end $(date -u +%FT%TZ)"
-          echo "Post-run clock verification"
-          python "$tempdir/prepare.py" | tee "$tempdir/postclock.json"
-          python - "$tempdir" <<'PY'
+          results=0
+          for mode in fresh reuse; do
+            python "$tempdir/prepare.py" | tee "$tempdir/$mode-clock.json"
+            readarray -t settings < <(python -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); c=json.loads((p/"host.json").read_text()); print(c["email"], c["password"], sep="\n")' "$tempdir")
+            export QB_PERF_EMAIL="${settings[0]}" QB_PERF_PASSWORD="${settings[1]}"
+            clock="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["clock_error_bound_ms"])' "$tempdir/$mode-clock.json")"
+            echo "Acceptance begin $mode $(date -u +%FT%TZ)"
+            run_rc=0
+            QB_HTTP_CONNECTION_MODE="$mode" python tools/perf/quiz_load.py --origin https://quizblast-perf-a7feda3.onrender.com --isolated-test-confirmed --clocks-synchronized --clock-error-ms "$clock" --players 100 --questions 10 --seconds 15 --reconnect-players 20 --reconnect-mode abort | tee "$tempdir/$mode.jsonl" || run_rc=$?
+            echo "Acceptance end $mode $(date -u +%FT%TZ) code=$run_rc"
+            python "$tempdir/prepare.py" | tee "$tempdir/$mode-postclock.json"
+            diag_rc=0
+            python - "$tempdir" "$mode" <<'PY' || diag_rc=$?
           import json
           import sys
           from pathlib import Path
-          root = Path(sys.argv[1])
-          bound = max(json.loads((root / name).read_text())["clock_error_bound_ms"] for name in ("clock.json", "postclock.json"))
-          rows = [json.loads(line) for line in (root / "acceptance.jsonl").read_text().splitlines() if line.startswith("{")]
-          http = [row for row in rows if 'http_operation' in row]
-          if len(http) != 35 or any(row['server_elapsed_ms'] is None or row['https_connect_ms'] is None for row in http):
-              raise SystemExit(f'Incomplete timing coverage: {len(http)} HTTP records')
-          delivery = next(row["question_delivery_p95_ms_estimate"] for row in rows if "question_delivery_p95_ms_estimate" in row)
-          print(json.dumps({"conservative_clock_bound_ms": bound, "question_delivery_upper_p95_ms": round(delivery + bound, 2)}))
-          if delivery + bound >= 1000:
-              raise SystemExit("Post-run clock bound exceeds delivery threshold")
+          
+          root, mode = Path(sys.argv[1]), sys.argv[2]
+          records = [json.loads(line) for line in (root / f'{mode}.jsonl').read_text().splitlines() if line.startswith('{')]
+          http = [record for record in records if 'http_operation' in record]
+          if len(http) != 35 or any(record['server_elapsed_ms'] is None for record in http):
+              raise SystemExit(f'{mode}: incomplete timing coverage ({len(http)} requests)')
+          reused = sum(record['connection_reused'] for record in http)
+          if (mode == 'fresh' and reused != 0) or (mode == 'reuse' and reused == 0):
+              raise SystemExit(f'{mode}: invalid connection treatment ({reused} reused)')
+          summary = next(record for record in records if 'question_delivery_p95_ms_estimate' in record)
+          bound = max(json.loads((root / f'{mode}-{suffix}.json').read_text())['clock_error_bound_ms']
+                      for suffix in ('clock', 'postclock'))
+          upper = round(summary['question_delivery_p95_ms_estimate'] + bound, 2)
+          print(json.dumps({'mode': mode, 'http_samples': len(http), 'reused_connections': reused,
+                            'clock_adjusted_delivery_p95_ms': upper, **summary}))
+          if upper >= 1000:
+              raise SystemExit(f'{mode}: post-run clock bound exceeds delivery threshold')
           PY
-          exit "$run_rc"
+            if [[ "$run_rc" -ne 0 || "$diag_rc" -ne 0 ]]; then results=1; fi
+          done
+          exit "$results"
