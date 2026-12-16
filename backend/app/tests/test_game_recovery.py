@@ -1039,6 +1039,7 @@ class AnswerPublicationFairnessTests(unittest.IsolatedAsyncioTestCase):
             observed.append('committed')
 
         socket = Mock(headers={}, query_params={'instance': instance})
+        socket.application_state = m.WebSocketState.CONNECTED
         socket.accept = AsyncMock()
         socket.receive_json = AsyncMock(side_effect=receive)
         socket.send_json = AsyncMock(side_effect=send)
@@ -1075,6 +1076,41 @@ class AnswerPublicationFairnessTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 if ready_task is not None:
                     await ready_task
+
+
+class WebSocketCloseStateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_closed_socket_skips_receive_and_is_removed_from_room(self):
+        from unittest.mock import AsyncMock, Mock, patch
+        from starlette.websockets import WebSocket
+        from app import main as m
+
+        pin, instance, player = '987654', 'test-instance', 'Ada'
+        receive = AsyncMock(return_value={'type': 'websocket.connect'})
+        send = AsyncMock()
+        scope = {
+            'type': 'websocket',
+            'headers': [],
+            'query_string': b'instance=test-instance',
+        }
+        socket = WebSocket(scope, receive, send)
+        players_by_room = {pin: []}
+
+        async def close_during_snapshot(websocket, room_pin, player_name):
+            await websocket.close()
+
+        with patch.multiple(
+            m,
+            rooms=players_by_room,
+            room_instance_map={pin: instance},
+            scores={pin: {}},
+            admit_quiz_player=Mock(return_value=(player, None, False, None)),
+            send_current_state=close_during_snapshot,
+            broadcast_players=AsyncMock(),
+        ):
+            await m.websocket_endpoint(socket, pin, player)
+
+        receive.assert_awaited_once()
+        self.assertEqual(players_by_room[pin], [])
 
 
 class StartGameRecoveryTests(unittest.IsolatedAsyncioTestCase):
