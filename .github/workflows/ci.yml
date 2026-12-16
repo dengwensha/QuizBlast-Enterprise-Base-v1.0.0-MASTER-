@@ -171,6 +171,24 @@ jobs:
           trap - EXIT
           echo 'PASS: password rotation and rollback preserved CI fixture'
 
+      - name: Provision disposable CI database from verified baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          marker="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$marker"
+          # Mark only the freshly created Compose CI volume.
+          docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 \
+            -U quizblast -d quizblast -c "COMMENT ON DATABASE quizblast IS 'qb-ci-provision:$marker'"
+          docker compose run --rm --no-deps -T \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
+            -e QB_CI_PROVISION_MARKER="$marker" \
+            -e PYTHONPATH=/ci-source:/app \
+            -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            backend python /ci-source/ci_tools/provision_database.py
+
       - name: Wait for Redis
         shell: bash
         run: |
