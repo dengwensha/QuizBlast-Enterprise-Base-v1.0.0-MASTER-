@@ -188,6 +188,12 @@ jobs:
             -e PYTHONPATH=/ci-source:/app \
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
             backend python /ci-source/ci_tools/provision_database.py
+          docker compose run --rm --no-deps -T \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
+            -e QB_CI_PROVISION_MARKER="$marker" \
+            -e PYTHONPATH=/ci-source:/app \
+            -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            backend python /ci-source/ci_tools/test_physical_runtime_guard.py
 
       - name: Wait for Redis
         shell: bash
