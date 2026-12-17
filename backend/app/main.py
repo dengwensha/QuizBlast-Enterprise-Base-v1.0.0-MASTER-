@@ -4,7 +4,7 @@ from starlette.websockets import WebSocketState
 from starlette.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, Boolean, String, ForeignKey, DateTime, inspect, text, or_, and_
+from sqlalchemy import create_engine, Column, Integer, Boolean, String, ForeignKey, DateTime, or_, and_
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from passlib.context import CryptContext
 from jose import jwt
@@ -22,7 +22,7 @@ from app.routes.poll_join import create_poll_join_router
 from app.routes.poll_results import create_poll_results_router
 from app.routes.quiz_reports import create_quiz_reports_router
 from app.services.poll_store import register_poll_models
-from app.services.poll_schema import ensure_poll_display_digest
+from app.services.runtime_schema_guard import verify_runtime_schema
 from app.services.poll_import_store import register_poll_import_model
 from app.services.event_store import register_event_model, register_event_game_models, register_event_report_model, register_event_retention_model, register_event_agenda_model, register_event_run_model, register_event_deck_model, register_event_step_game_models
 from app.services.room_creation import RoomBuilder
@@ -185,52 +185,9 @@ EventStepSession, EventStepReport = register_event_step_game_models(Base)
 PollDefinition, PollSession, PollParticipant, PollVote = register_poll_models(Base)
 PollImportBatch = register_poll_import_model(Base)
 
-connected=False
-while not connected:
-    try:
-        Base.metadata.create_all(bind=engine)
-        RecoveryBase.metadata.create_all(bind=engine)
-        # Support databases created before Display capabilities were introduced.
-        ensure_poll_display_digest(engine)
-        # Additive columns only; older published sets remain general/event via serializer fallback.
-        catalog_columns={column['name'] for column in inspect(engine).get_columns('published_quiz_sets')}
-        catalog_additions={
-            'collection': 'VARCHAR',
-            'stage': 'VARCHAR',
-            'grade': 'INTEGER',
-            'subject': 'VARCHAR',
-            'school_topic': 'VARCHAR',
-        }
-        missing_catalog_columns={name: sql_type for name, sql_type in catalog_additions.items()
-                                 if name not in catalog_columns}
-        if missing_catalog_columns:
-            with engine.begin() as connection:
-                for name, sql_type in missing_catalog_columns.items():
-                    connection.execute(text(
-                        f'ALTER TABLE published_quiz_sets ADD COLUMN {name} {sql_type} NULL'
-                    ))
-        question_columns={column['name'] for column in inspect(engine).get_columns('questions')}
-        missing_question_columns = {
-            column: sql_type for column, sql_type in {
-                'explanation': 'VARCHAR', 'image_alt_text': 'VARCHAR',
-            }.items() if column not in question_columns
-        }
-        if missing_question_columns:
-            with engine.begin() as connection:
-                for column, sql_type in missing_question_columns.items():
-                    connection.execute(text(
-                        f'ALTER TABLE questions ADD COLUMN {column} {sql_type} NULL'
-                    ))
-        # Existing presentations have no reliable unlink date; leave them NULL.
-        if 'agenda_unlinked_since' not in {c['name'] for c in inspect(engine).get_columns('event_decks')}:
-            with engine.begin() as connection:
-                ddl_type = EventDeck.agenda_unlinked_since.type.compile(dialect=engine.dialect)
-                connection.execute(text(f'ALTER TABLE event_decks ADD COLUMN agenda_unlinked_since {ddl_type} NULL'))
-        connected=True
-        print('PostgreSQL connected.')
-    except Exception as e:
-        print('Waiting PostgreSQL...', e)
-        time.sleep(2)
+# The schema is provisioned independently; runtime never repairs it.
+verify_runtime_schema(engine)
+print('PostgreSQL connected.')
 
 class QuizHttpTimingMiddleware:
     """Emit application time for the isolated load runner."""
