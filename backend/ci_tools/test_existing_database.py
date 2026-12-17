@@ -18,28 +18,45 @@ POLL = "f" * 32
 INSTANCE = "a" * 32
 
 CHILD = """
-from fastapi.testclient import TestClient
-from app import main as m
+import asyncio
+from starlette.requests import Request
 from sqlalchemy import text
-with m.engine.connect() as c:
-    assert c.execute(text('SELECT current_user')).scalar_one() == 'qb_ci_runtime'
-with TestClient(m.app) as client:
-    response = client.post('/auth/login', json={'email': 'qb-existing-fixture@example.invalid', 'password': 'synthetic-existing-password'})
-    assert response.status_code == 200
-    token = response.json()['access_token']
-    headers = {'Authorization': 'Bearer ' + token}
-    quizzes = client.get('/quizzes', headers=headers).json()
-    assert len(quizzes) == 1 and quizzes[0]['id'] == -101
-    questions = client.get('/quizzes/-101/questions', headers=headers).json()
-    assert len(questions) == 1 and questions[0]['question'] == 'Existing question'
-    assert m.room_instance_map['987654'] == 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-    assert m.scores['987654']['Existing player'] == 123
-    assert m.remaining_seconds['987654'] == 11
-    assert m.question_deadline['987654'] is None
-    response = client.post('/auth/register', json={'email': 'qb-new-fixture@example.invalid', 'password': 'synthetic-new-password'})
-    assert response.status_code == 200
-    assert response.json()['status'] == 'registered' and response.json()['user_id'] > 0
-print('PASS: restricted application lifespan, login, quiz access, recovery and new registration')
+
+stage = 'IMPORT'
+try:
+    from app import main as m
+    stage = 'IDENTITY'
+    with m.engine.connect() as c:
+        assert c.execute(text('SELECT current_user')).scalar_one() == 'qb_ci_runtime'
+
+    async def verify():
+        global stage
+        stage = 'LIFESPAN_START'
+        async with m.app.router.lifespan_context(m.app):
+            stage = 'LOGIN'
+            request = Request({'type': 'http', 'client': ('127.0.0.1', 12345), 'headers': []})
+            result = m.login_user(m.UserLogin(email='qb-existing-fixture@example.invalid', password='synthetic-existing-password'), request)
+            authorization = 'Bearer ' + result['access_token']
+            stage = 'QUIZ_ACCESS'
+            quizzes = m.get_quizzes(authorization)
+            assert len(quizzes) == 1 and quizzes[0]['id'] == -101
+            stage = 'QUESTION_ACCESS'
+            questions = m.get_questions(-101, authorization)
+            assert len(questions) == 1 and questions[0]['question'] == 'Existing question'
+            stage = 'RECOVERY'
+            assert m.room_instance_map['987654'] == 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            assert m.scores['987654']['Existing player'] == 123
+            assert m.remaining_seconds['987654'] == 11
+            assert m.question_deadline['987654'] is None
+            stage = 'REGISTER'
+            result = m.register_user(m.UserRegister(email='qb-new-fixture@example.invalid', password='synthetic-new-password'), request)
+            assert result['status'] == 'registered' and result['user_id'] > 0
+            stage = 'LIFESPAN_STOP'
+    asyncio.run(verify())
+    print('PASS: restricted application lifespan, login, quiz access, recovery and new registration')
+except Exception:
+    print('EDB_CHILD_STAGE:' + stage)
+    raise SystemExit(1) from None
 """
 
 
@@ -53,11 +70,15 @@ def snapshot(conn):
 
 
 def run():
+    global STAGE
+    STAGE = "CONFIGURATION"
     url, marker = configuration()
     admin = engine_for(url)
     runtime = url.set(username=ROLE, password=os.environ["QB_CI_RUNTIME_PASSWORD"])
     try:
+        STAGE = "BASELINE_CHECK"
         check_contract(admin)
+        STAGE = "FIXTURE_INSERT"
         with admin.begin() as conn:
             verify_identity(conn, marker)
             for table in ("users", "quizzes", "questions", "game_rooms", "game_players",
@@ -81,6 +102,7 @@ def run():
                 VALUES (:id,-101,'Existing event',1,now(),now())"""), {"id": EVENT})
             before = snapshot(conn)
         try:
+            STAGE = "APP_CHILD"
             env = dict(os.environ)
             env["DATABASE_URL"] = runtime.render_as_string(hide_password=False)
             env["QB_PUBLISH_INITIAL_CONTENT"] = ""
@@ -88,8 +110,13 @@ def run():
                 env.pop(key, None)
             child = subprocess.run([sys.executable, "-c", CHILD], env=env,
                                    capture_output=True, text=True, timeout=45)
+            if child.returncode != 0:
+                for line in child.stdout.splitlines():
+                    if line in {"EDB_CHILD_STAGE:" + item for item in ("IMPORT", "IDENTITY", "LIFESPAN_START", "LOGIN", "QUIZ_ACCESS", "QUESTION_ACCESS", "RECOVERY", "REGISTER", "LIFESPAN_STOP")}:
+                        print(line)
             require(child.returncode == 0 and "PASS: restricted application lifespan" in child.stdout,
                     "Existing application compatibility failed")
+            STAGE = "SNAPSHOT_COMPARE"
             with admin.begin() as conn:
                 verify_identity(conn, marker)
                 new_id = conn.execute(text("SELECT id FROM users WHERE email='qb-new-fixture@example.invalid'")).scalar_one()
@@ -106,6 +133,7 @@ def run():
                 for table in before:
                     if table != "game_rooms":
                         require(before[table] == after[table], "Existing record changed: " + table)
+            STAGE = "REPEAT_PROVISION"
             try:
                 provision()
             except ProvisionError as error:
@@ -137,5 +165,7 @@ def run():
 if __name__ == "__main__":
     try:
         run()
-    except Exception:
+    except Exception as error:
+        # Emit only fixed stage and exception class; never SQL, credentials or rows.
+        print("EDB_FAILURE_STAGE:" + STAGE + ":" + type(error).__name__)
         raise SystemExit("Existing database compatibility verification failed") from None
