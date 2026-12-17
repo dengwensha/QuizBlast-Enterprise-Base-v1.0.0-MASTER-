@@ -194,6 +194,31 @@ jobs:
             -e PYTHONPATH=/ci-source:/app \
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
             backend python /ci-source/ci_tools/test_physical_runtime_guard.py
+          echo "QB_CI_PROVISION_MARKER=$marker" >> "$GITHUB_ENV"
+
+      - name: Establish restricted CI runtime identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          password="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$password"
+          docker compose run --rm --no-deps -T \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e QB_CI_PROVISION_MARKER \
+            -e QB_CI_RUNTIME_PASSWORD="$password" \
+            -e PYTHONPATH=/ci-source:/app \
+            -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            backend python /ci-source/ci_tools/restricted_runtime.py setup
+          override="$RUNNER_TEMP/qb-restricted-runtime.yml"
+          printf '%s\n' 'services:' '  backend:' '    environment:' \
+            '      DATABASE_URL: postgresql://qb_ci_runtime:${QB_CI_RUNTIME_PASSWORD}@postgres:5432/quizblast' > "$override"
+          echo "QB_CI_RUNTIME_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo "COMPOSE_FILE=${{ github.workspace }}/docker-compose.yml:$override" >> "$GITHUB_ENV"
+
+      - name: Verify application uses restricted database login
+        run: |
+          docker compose run --rm --no-deps -T backend python -c 'from app.main import engine; from sqlalchemy import text; c=engine.connect(); assert c.execute(text("SELECT current_user")).scalar_one()=="qb_ci_runtime"; c.close(); print("PASS SEC-01: application import with restricted login")'
 
       - name: Wait for Redis
         shell: bash
@@ -718,6 +743,18 @@ jobs:
           cmp --silent \
             /tmp/quizblast-index.html \
             /tmp/quizblast-deep-link.html
+
+      - name: Verify final schema after restricted runtime regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose run --rm --no-deps -T \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e QB_CI_PROVISION_MARKER \
+            -e QB_CI_RUNTIME_PASSWORD \
+            -e DATABASE_URL="postgresql://quizblast:$QB_DB_PASSWORD@postgres:5432/quizblast" \
+            -e PYTHONPATH=/ci-source:/app \
+            -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            backend python /ci-source/ci_tools/restricted_runtime.py final
 
       - name: Show final service state
         run: docker compose ps
