@@ -220,6 +220,18 @@ jobs:
         run: |
           docker compose run --rm --no-deps -T backend python -c 'from app.main import engine; from sqlalchemy import text; c=engine.connect(); assert c.execute(text("SELECT current_user")).scalar_one()=="qb_ci_runtime"; c.close(); print("PASS SEC-01: application import with restricted login")'
 
+      - name: Verify real application startup failure and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose run --rm --no-deps -T \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e QB_CI_PROVISION_MARKER \
+            -e QB_CI_RUNTIME_PASSWORD \
+            -e DATABASE_URL="postgresql://quizblast:$QB_DB_PASSWORD@postgres:5432/quizblast" \
+            -e PYTHONPATH=/ci-source:/app \
+            -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            backend python /ci-source/ci_tools/test_startup_failure.py
+
       - name: Wait for Redis
         shell: bash
         run: |
