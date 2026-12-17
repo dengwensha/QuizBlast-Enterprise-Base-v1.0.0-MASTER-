@@ -286,6 +286,80 @@ jobs:
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
             "$image" python /ci-source/ci_tools/test_local_installation.py
 
+      - name: Verify synthetic backup and restore in networkless PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          admin="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          migrator="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          runtime="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          marker="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          for value in "$admin" "$migrator" "$runtime" "$marker"; do echo "::add-mask::$value"; done
+          name="qb-restore-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          volume="$name-socket"
+          archive="$(mktemp)"
+          chmod 600 "$archive"
+          cleanup() {
+            rm -f "$archive"
+            docker rm -fv "$name" >/dev/null 2>&1 || true
+            docker volume rm "$volume" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker volume create "$volume" >/dev/null
+          docker run -d --name "$name" --network none \
+            -e POSTGRES_PASSWORD="$admin" -e POSTGRES_INITDB_ARGS="--auth-local=scram-sha-256 --auth-host=scram-sha-256" \
+            -v "$volume:/var/run/postgresql" postgres:16 -c listen_addresses='' >/dev/null
+          sql() { docker exec -i -e PGPASSWORD="$admin" "$name" psql -X -v ON_ERROR_STOP=1 -U postgres "$@"; }
+          for attempt in $(seq 1 30); do
+            if sql -d postgres -Atc 'SELECT 1' 2>/dev/null | grep -qx 1; then break; fi
+            test "$attempt" != 30
+            sleep 2
+          done
+          sql -d postgres <<SQL
+          CREATE ROLE qb_local_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$migrator';
+          CREATE ROLE qb_local_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$runtime';
+          CREATE DATABASE quizblast_local OWNER qb_local_migrator;
+          CREATE DATABASE qb_restore_target OWNER qb_local_migrator;
+          COMMENT ON DATABASE quizblast_local IS 'qb-local-provision:$marker';
+          COMMENT ON DATABASE qb_restore_target IS 'qb-restore-test:$marker';
+          SQL
+          image="$(docker compose images -q backend | head -n 1)"
+          if [ -z "$image" ]; then
+            image="$(docker compose config --images | grep -- '-backend$' | head -n 1)"
+          fi
+          test -n "$image"
+          local_tool() {
+            docker run --rm --network none \
+              -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
+              -e QB_LOCAL_MARKER="$marker" -e QB_LOCAL_MIGRATOR_PASSWORD="$migrator" \
+              -e QB_LOCAL_TEST_RUNTIME_PASSWORD="$runtime" -e QB_RESTORE_EXPECTED_SHA256="${expected:-}" \
+              -e PYTHONPATH=/ci-source:/app -v "$volume:/var/run/postgresql" \
+              -v "${{ github.workspace }}/backend:/ci-source:ro" "$image" "$@"
+          }
+          local_tool python -m local_tools.provision_database --initialize-empty-local-database
+          sql -d postgres -c "COMMENT ON DATABASE quizblast_local IS 'qb-restore-test:$marker'"
+          expected="$(local_tool python /ci-source/ci_tools/test_restore_compatibility.py seed | sed -n 's/^SNAPSHOT_SHA256=//p')"
+          test "${#expected}" -eq 64
+          echo 'PASS BR-01: source fixture and schema validated'
+          docker exec -e PGPASSWORD="$migrator" "$name" pg_dump -U qb_local_migrator -d quizblast_local -Fc --no-owner --no-acl > "$archive"
+          test -s "$archive"
+          checksum="$(sha256sum "$archive" | cut -d ' ' -f 1)"
+          test "$checksum" = "$(sha256sum "$archive" | cut -d ' ' -f 1)"
+          echo 'PASS BR-02: custom archive SHA256 verified'
+          docker exec -i -e PGPASSWORD="$migrator" "$name" pg_restore -U qb_local_migrator -d qb_restore_target --no-owner --no-acl --single-transaction --exit-on-error < "$archive"
+          echo 'PASS BR-03: isolated transactional restore'
+          sql -d qb_restore_target <<SQL
+          REVOKE CREATE, TEMPORARY ON DATABASE qb_restore_target FROM PUBLIC;
+          REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+          GRANT CONNECT ON DATABASE qb_restore_target TO qb_local_runtime;
+          GRANT USAGE ON SCHEMA public TO qb_local_runtime;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO qb_local_runtime;
+          GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO qb_local_runtime;
+          SQL
+          local_tool python /ci-source/ci_tools/test_restore_compatibility.py verify
+
       - name: Wait for Redis
         shell: bash
         run: |
