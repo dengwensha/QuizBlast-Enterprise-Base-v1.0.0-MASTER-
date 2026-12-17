@@ -232,6 +232,13 @@ jobs:
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
             backend python /ci-source/ci_tools/test_startup_failure.py
 
+      - name: Verify local provisioning safety contract
+        run: |
+          docker compose run --rm --no-deps -T \
+            -e PYTHONPATH=/ci-source:/app \
+            -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            backend python -m unittest local_tools.test_provision_database -v
+
       - name: Wait for Redis
         shell: bash
         run: |
