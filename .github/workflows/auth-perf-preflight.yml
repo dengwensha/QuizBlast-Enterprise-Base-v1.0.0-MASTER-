@@ -1,0 +1,180 @@
+name: AUTH Performance Preflight
+
+# PRF-02: isolated topology and protocol smoke, not capacity acceptance.
+on:
+  push:
+    branches:
+      - delivery/QB-AUTH-MP06-05-PRF-02
+
+permissions:
+  contents: read
+
+jobs:
+  paired-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BASE_SHA: 222f040ea4fb98147e43277f1dcae36b7bb60d64
+      CANDIDATE_SHA: 3651439feeda3c67e1113014f75123b8626af59b
+      QB_BACKEND_MEMORY_LIMIT: 1g
+      QB_POLL_ENABLED: '0'
+      CORS_ORIGINS: http://localhost:5173
+    steps:
+      - name: Checkout immutable reference
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 222f040ea4fb98147e43277f1dcae36b7bb60d64
+          path: reference
+          persist-credentials: false
+
+      - name: Checkout immutable candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3651439feeda3c67e1113014f75123b8626af59b
+          path: candidate
+          persist-credentials: false
+
+      - name: Verify source and dependency parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C reference rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          for p in backend/requirements.txt backend/Dockerfile docker-compose.yml tools/perf/quiz_load.py; do
+            cmp "reference/$p" "candidate/$p"
+          done
+          echo "PASS: immutable source and common dependency/harness inputs"
+          docker pull postgres:16
+          docker pull redis:7
+          docker image inspect postgres:16 redis:7 --format '{{.Id}}'
+
+      - name: Paired sequential disposable Compose preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+
+          # Separate run-specific project and volume per source. The same
+          # candidate immutable schema provisioner initializes BOTH databases
+          # before the legacy or restricted runtime is started.
+          candidate="$GITHUB_WORKSPACE/candidate"
+          for variant in reference candidate; do
+            (
+              set -euo pipefail
+              root="$GITHUB_WORKSPACE/$variant"
+              project="qb-prf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$variant"
+              test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$project")"
+              test -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$project")"
+              export QB_DB_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+              export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+              export QB_CI_PROVISION_MARKER="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+              export QB_CI_RUNTIME_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+              for value in "$QB_DB_PASSWORD" "$SECRET_KEY" "$QB_CI_PROVISION_MARKER" "$QB_CI_RUNTIME_PASSWORD"; do
+                echo "::add-mask::$value"
+              done
+              override="$RUNNER_TEMP/$project.yml"
+              printf '%s\n' 'services:' '  backend:' '    cpus: 2.0' > "$override"
+              compose() {
+                docker compose --project-directory "$root" -p "$project" \
+                  -f "$root/docker-compose.yml" -f "$override" "$@"
+              }
+              cleanup() {
+                rc=$?
+                trap - EXIT
+                # ONLY the unique, freshly created GitHub-hosted test project.
+                compose down --volumes --remove-orphans || rc=1
+                rm -f "$override"
+                exit "$rc"
+              }
+              trap cleanup EXIT
+              echo "PRF_VARIANT=$variant SHA=$(git -C "$root" rev-parse HEAD)"
+              compose config --format json | python -c '
+          import json,sys
+          s=json.load(sys.stdin)["services"]
+          assert not s["postgres"].get("ports") and not s["redis"].get("ports")
+          p=s["backend"]["ports"]
+          assert len(p)==1 and p[0]["host_ip"]=="127.0.0.1"
+          print("PASS: service port boundary")
+          '
+              compose build backend pptx
+              compose up -d --pull never postgres redis
+              for attempt in $(seq 1 30); do
+                if compose exec -T postgres pg_isready -U quizblast -d quizblast >/dev/null 2>&1 && \
+                   compose exec -T redis redis-cli ping | grep -qx PONG; then
+                  break
+                fi
+                test "$attempt" != 30
+                sleep 2
+              done
+              compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U quizblast -d quizblast \
+                -c "COMMENT ON DATABASE quizblast IS 'qb-ci-provision:$QB_CI_PROVISION_MARKER'"
+              compose run --rm --no-deps -T \
+                -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e QB_CI_PROVISION_MARKER \
+                -e PYTHONPATH=/ci-source:/app -v "$candidate/backend:/ci-source:ro" \
+                backend python /ci-source/ci_tools/provision_database.py
+
+              if test "$variant" = candidate; then
+                compose run --rm --no-deps -T \
+                  -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e QB_CI_PROVISION_MARKER \
+                  -e QB_CI_RUNTIME_PASSWORD -e PYTHONPATH=/ci-source:/app \
+                  -v "$candidate/backend:/ci-source:ro" \
+                  backend python /ci-source/ci_tools/restricted_runtime.py setup
+                printf '%s\n' '    environment:' \
+                  '      DATABASE_URL: postgresql://qb_ci_runtime:${QB_CI_RUNTIME_PASSWORD}@postgres:5432/quizblast' >> "$override"
+              fi
+              compose up -d --no-build --pull never backend
+              for attempt in $(seq 1 60); do
+                if curl -fsS --max-time 2 http://127.0.0.1:8001/ >/dev/null 2>&1; then break; fi
+                test "$attempt" != 60
+                sleep 2
+              done
+              id="$(compose ps -q backend)"
+              test -n "$id"
+              test "$(docker inspect --format '{{.HostConfig.Memory}}' "$id")" = 1073741824
+              test "$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$id")" = 2000000000
+              echo "PASS: backend resource constraints (1 GiB, 2 CPU)"
+              expected=quizblast
+              if test "$variant" = candidate; then expected=qb_ci_runtime; fi
+              compose exec -T -e PRF_EXPECTED_ROLE="$expected" backend python -c '
+          import os
+          from sqlalchemy import create_engine,text
+          e=create_engine(os.environ["DATABASE_URL"])
+          with e.connect() as c:
+              assert c.execute(text("SELECT current_user")).scalar_one()==os.environ["PRF_EXPECTED_ROLE"]
+              assert c.execute(text("SELECT count(*) FROM public.users")).scalar_one()==0
+          e.dispose()
+          print("PASS: expected runtime login and empty synthetic user table")
+          '
+              compose cp "$candidate/tools/perf/quiz_load.py" backend:/tmp/qb-prf-quiz-load.py
+              compose exec -T backend python - <<'PY'
+          import json, os, secrets, subprocess, sys
+          from urllib.request import Request,urlopen
+          from uuid import uuid4
+          email=f"prf-{uuid4().hex}@example.com"
+          password=secrets.token_urlsafe(24)
+          origin="http://localhost:8000"
+          request=Request(origin+"/auth/register",
+              data=json.dumps({"email":email,"password":password}).encode(),
+              headers={"Content-Type":"application/json"},method="POST")
+          with urlopen(request,timeout=15) as response:
+              assert response.status==200 and json.load(response)["status"]=="registered"
+          result=subprocess.run([sys.executable,"/tmp/qb-prf-quiz-load.py",
+              "--origin",origin,"--api-prefix","","--players","5","--questions","2",
+              "--seconds","10","--reconnect-players","2","--reconnect-mode","abort",
+              "--isolated-test-confirmed","--clocks-synchronized","--clock-error-ms","0"],
+              env={**os.environ,"QB_PERF_EMAIL":email,"QB_PERF_PASSWORD":password},
+              stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=180)
+          print(result.stdout,end="")
+          assert result.returncode==0
+          metrics=[json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+          assert any(m.get("answers_counted")==10 and m.get("planned_reconnects")==4
+              and m.get("answered_reconnects")==2 and m.get("unexpected_disconnects")==0 for m in metrics)
+          print("PASS: paired environment protocol smoke; not capacity evidence")
+          PY
+              test "$(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$id")" = 'false 0'
+            )
+          done
+          echo 'PRF-02 PASS: both immutable variants completed isolated smoke; full target measurement pending.'
