@@ -1,10 +1,10 @@
-name: AUTH Reconnect Repeatability AB BA
+name: AUTH Reconnect HTTP Operation Diagnostics
 
-# PRF-07A: repeat PRF-05 unchanged in AB/BA order. Evidence for review, not a product gate.
+# PRF-07B: diagnostic-only timing of the existing workload, in AB/BA order.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-07
+      - delivery/QB-AUTH-MP06-05-PRF-07B
 
 permissions:
   contents: read
@@ -49,6 +49,40 @@ jobs:
           docker pull postgres:16
           docker pull redis:7
           docker image inspect postgres:16 redis:7 --format '{{.Id}}'
+          # Instrument a temporary copy of the common harness, not either product.
+          python - "$GITHUB_WORKSPACE/candidate/tools/perf/quiz_load.py" "$RUNNER_TEMP/qb-prf-diag.py" <<'DIAG'
+          import ast, pathlib, sys, textwrap
+          src, dest = map(pathlib.Path, sys.argv[1:])
+          code = src.read_text()
+          def replace_once(old, new):
+              global code
+              assert code.count(old)==1, "Unexpected immutable harness anchor"
+              code=code.replace(old,new,1)
+          replace_once("    http_ms = []", "    http_ms = []\n    http_operations = []")
+          replace_once("        http_ms.append((time.monotonic() - start) * 1000)", '''
+                  elapsed = (time.monotonic() - start) * 1000
+                  http_ms.append(elapsed)
+                  if path == "/auth/login":
+                      operation = "login"
+                  elif path == "/quizzes":
+                      operation = "create_quiz"
+                  elif path.startswith("/quizzes/") and path.endswith("/questions"):
+                      operation = "add_question"
+                  else:
+                      operation = next((label for prefix,label in (
+                          ("/create-room/","create_room"),("/room-instance/","room_instance"),
+                          ("/start-game/","start_game"),("/next-question/","next_question"),
+                          ("/reveal-leaderboard/","reveal_leaderboard"),("/end-game/","end_game")
+                      ) if path.startswith(prefix)), None)
+                      require(operation is not None, "Unknown diagnostic route")
+                  http_operations.append({"operation":operation,"ms":round(elapsed,3)})
+          '''.strip("\n"))
+          anchor='    print(json.dumps({"players": args.players, "questions": args.questions,'
+          replace_once(anchor,'    print(json.dumps({"http_operations": http_operations}))\n'+anchor)
+          ast.parse(code)
+          dest.write_text(code)
+          print("PASS: sanitized diagnostic harness copy compiled")
+          DIAG
 
       - name: Repeat 100x10 reconnect workload in AB and BA order
         shell: bash
@@ -158,7 +192,7 @@ jobs:
               fi
               image="$(cat "$image_file")"
               docker image inspect "$image" --format '{{.Id}}'
-              python - "$id" "$image" "$project-generator" "$candidate/tools/perf/quiz_load.py" "$variant" "$pair" <<'PY'
+              python - "$id" "$image" "$project-generator" "$RUNNER_TEMP/qb-prf-diag.py" "$variant" "$pair" <<'PY'
           import bisect, json, math, os, subprocess, sys, tempfile, time
           from datetime import datetime, timezone
 
@@ -259,6 +293,9 @@ jobs:
           result=[m for m in metrics if m.get("answers_counted")==1000]
           assert len(result)==1, "Missing or duplicate workload summary"
           m=result[0]
+          operations=[m["http_operations"] for m in metrics if "http_operations" in m]
+          assert len(operations)==1 and len(operations[0])==m["http_sample_count"]==35
+          print("PRF_HTTP_OPERATIONS="+json.dumps({"pair":pair,"variant":variant,"samples":operations[0]}),flush=True)
           print("PRF_REPEAT_METRICS="+json.dumps({"pair":pair,"variant":variant,
               "http_p95_ms":m["http_p95_ms"],"http_sample_count":m["http_sample_count"],
               "delivery_p95_ms":m["question_delivery_p95_ms_estimate"],
@@ -296,4 +333,4 @@ jobs:
             )
           done
           done
-          echo 'PRF-07A PASS: two pairs in AB/BA order completed; comparative review and target evidence pending.'
+          echo 'PRF-07B PASS: two diagnostic pairs in AB/BA order completed; operation-level review pending.'
