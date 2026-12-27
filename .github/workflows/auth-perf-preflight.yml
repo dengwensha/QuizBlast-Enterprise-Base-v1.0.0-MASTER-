@@ -1,10 +1,10 @@
-name: AUTH Performance Regression 100x10 Reconnect
+name: AUTH Poll Performance Regression 100 Paced
 
-# PRF-05: paired bounded runner regression; not physical or production capacity acceptance.
+# PRF-06: paired bounded runner regression; not physical or production capacity acceptance.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-05
+      - delivery/QB-AUTH-MP06-05-PRF-06
 
 permissions:
   contents: read
@@ -17,7 +17,9 @@ jobs:
       BASE_SHA: 222f040ea4fb98147e43277f1dcae36b7bb60d64
       CANDIDATE_SHA: 3651439feeda3c67e1113014f75123b8626af59b
       QB_BACKEND_MEMORY_LIMIT: 1g
-      QB_POLL_ENABLED: '0'
+      QB_POLL_ENABLED: '1'
+      POLL_JOIN_MAX_NEW_IDENTITIES: '200'
+      POLL_JOIN_WINDOW_SECONDS: '60'
       CORS_ORIGINS: http://localhost:5173
     steps:
       - name: Checkout immutable reference
@@ -42,7 +44,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git -C reference rev-parse HEAD)" = "$BASE_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-          for p in backend/requirements.txt backend/Dockerfile docker-compose.yml tools/perf/quiz_load.py; do
+          for p in backend/requirements.txt backend/Dockerfile docker-compose.yml tools/perf/poll_load.py; do
             cmp "reference/$p" "candidate/$p"
           done
           echo "PASS: immutable source and common dependency/harness inputs"
@@ -50,7 +52,7 @@ jobs:
           docker pull redis:7
           docker image inspect postgres:16 redis:7 --format '{{.Id}}'
 
-      - name: Paired sequential 100x10 with 200 abrupt reconnects and resource sampling
+      - name: Paired sequential 100-participant paced Poll with resource sampling
         shell: bash
         run: |
           set -euo pipefail
@@ -140,6 +142,9 @@ jobs:
               if test "$variant" = candidate; then expected=qb_ci_runtime; fi
               compose exec -T -e PRF_EXPECTED_ROLE="$expected" backend python -c '
           import os
+          assert os.environ["QB_POLL_ENABLED"]=="1"
+          assert os.environ["POLL_JOIN_MAX_NEW_IDENTITIES"]=="200"
+          assert os.environ["POLL_JOIN_WINDOW_SECONDS"]=="60"
           from sqlalchemy import create_engine,text
           e=create_engine(os.environ["DATABASE_URL"])
           with e.connect() as c:
@@ -156,7 +161,7 @@ jobs:
               fi
               image="$(cat "$image_file")"
               docker image inspect "$image" --format '{{.Id}}'
-              python - "$id" "$image" "$project-generator" "$candidate/tools/perf/quiz_load.py" "$variant" <<'PY'
+              python - "$id" "$image" "$project-generator" "$candidate/tools/perf/poll_load.py" "$variant" <<'PY'
           import bisect, json, math, os, subprocess, sys, tempfile, time
           from datetime import datetime, timezone
 
@@ -175,7 +180,7 @@ jobs:
           print(json.dumps({"variant":variant,"backend_cpu_cores":cores,
                             "backend_memory_limit_bytes":mem_limit,
                             "generator_cpu_cores":1,"generator_memory_limit_bytes":536870912,
-                            "clock_basis":"same hosted Linux kernel; no independent target clock claim"}))
+                            "clock_basis":"client monotonic HTTP durations; no cross-host delivery measurement"}))
           samples = []
           start = time.monotonic()
           def sample():
@@ -209,26 +214,26 @@ jobs:
               headers={"Content-Type":"application/json"},method="POST")
           with urlopen(request,timeout=15) as response:
               assert response.status==200 and json.load(response)["status"]=="registered"
-          result=subprocess.run([sys.executable,"/tmp/qb-prf-quiz-load.py",
-              "--origin",origin,"--api-prefix","","--players","100","--questions","10",
-              "--seconds","10","--reconnect-players","20","--reconnect-mode","abort",
-              "--isolated-test-confirmed","--clocks-synchronized","--clock-error-ms","0"],
+          result=subprocess.run([sys.executable,"/tmp/qb-prf-poll-load.py",
+              "--base-url",origin,"--participants","100","--mode","paced",
+              "--join-window","10","--vote-window","2","--isolated-test-confirmed"],
               env={**os.environ,"QB_PERF_EMAIL":email,"QB_PERF_PASSWORD":password},
               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=300)
           print(result.stdout,end="")
           assert result.returncode==0
           metrics=[json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
-          assert any(m.get("answers_counted")==1000 and m.get("players")==100
-              and m.get("questions")==10 and m.get("planned_reconnects")==200
-              and m.get("answered_reconnects")==100
-              and 0 <= m.get("reconnect_p95_ms", -1) < 3000
-              and m.get("unexpected_disconnects")==0 for m in metrics)
+          assert any(m.get("mode")=="paced" and m.get("participants")==100
+              and m.get("joins")==100 and m.get("votes")==100
+              and m.get("join_429")==0 and m.get("vote_429")==0
+              and m.get("distribution")==[25,25,25,25]
+              and m.get("host_display_match") is True and m.get("changed_vote_rejected") is True
+              for m in metrics)
           '''
           with tempfile.TemporaryFile(mode="w+t") as log:
               sample()
               proc = subprocess.Popen(["docker","run","--rm","-i","--name",generator,
                   "--network","host","--cpus","1","--memory","512m",
-                  "--mount",f"type=bind,source={harness},target=/tmp/qb-prf-quiz-load.py,readonly",
+                  "--mount",f"type=bind,source={harness},target=/tmp/qb-prf-poll-load.py,readonly",
                   "--entrypoint","python",image,"-"],stdin=subprocess.PIPE,
                   stdout=log,stderr=subprocess.STDOUT,text=True)
               try:
@@ -276,9 +281,9 @@ jobs:
           print("PRF_RESOURCE_SUMMARY="+json.dumps(summary),flush=True)
           assert mean<70 and (not rolling or max(rolling)<70), "CPU gate failed"
           assert peak_rss/mem_limit<0.60 and peak_mem<mem_limit, "Memory gate failed"
-          print("PASS: 100x10 workload, 200 abrupt reconnects and bounded runner resource gates")
+          print("PASS: 100 paced Poll participants and bounded runner resource gates")
           PY
               test "$(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$id")" = 'false 0'
             )
           done
-          echo 'PRF-05 PASS: both immutable variants completed 100x10 runner load with 200 abrupt reconnects; target and repeatability evidence pending.'
+          echo 'PRF-06 PASS: both immutable variants completed 100-participant paced Poll runner load; burst and concurrent Poll scenarios separate; target and repeatability evidence pending.'
