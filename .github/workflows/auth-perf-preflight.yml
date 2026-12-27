@@ -1,10 +1,10 @@
-name: AUTH Poll Performance Regression 100 Paced
+name: AUTH Reconnect Repeatability AB BA
 
-# PRF-06: paired bounded runner regression; not physical or production capacity acceptance.
+# PRF-07A: repeat PRF-05 unchanged in AB/BA order. Evidence for review, not a product gate.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-06
+      - delivery/QB-AUTH-MP06-05-PRF-07
 
 permissions:
   contents: read
@@ -12,14 +12,12 @@ permissions:
 jobs:
   paired-load:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       BASE_SHA: 222f040ea4fb98147e43277f1dcae36b7bb60d64
       CANDIDATE_SHA: 3651439feeda3c67e1113014f75123b8626af59b
       QB_BACKEND_MEMORY_LIMIT: 1g
-      QB_POLL_ENABLED: '1'
-      POLL_JOIN_MAX_NEW_IDENTITIES: '200'
-      POLL_JOIN_WINDOW_SECONDS: '60'
+      QB_POLL_ENABLED: '0'
       CORS_ORIGINS: http://localhost:5173
     steps:
       - name: Checkout immutable reference
@@ -44,7 +42,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git -C reference rev-parse HEAD)" = "$BASE_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-          for p in backend/requirements.txt backend/Dockerfile docker-compose.yml tools/perf/poll_load.py; do
+          for p in backend/requirements.txt backend/Dockerfile docker-compose.yml tools/perf/quiz_load.py; do
             cmp "reference/$p" "candidate/$p"
           done
           echo "PASS: immutable source and common dependency/harness inputs"
@@ -52,7 +50,7 @@ jobs:
           docker pull redis:7
           docker image inspect postgres:16 redis:7 --format '{{.Id}}'
 
-      - name: Paired sequential 100-participant paced Poll with resource sampling
+      - name: Repeat 100x10 reconnect workload in AB and BA order
         shell: bash
         run: |
           set -euo pipefail
@@ -63,11 +61,13 @@ jobs:
           # candidate immutable schema provisioner initializes BOTH databases
           # before the legacy or restricted runtime is started.
           candidate="$GITHUB_WORKSPACE/candidate"
-          for variant in reference candidate; do
+          for pair in 1 2; do
+            if test "$pair" = 1; then order='reference candidate'; else order='candidate reference'; fi
+          for variant in $order; do
             (
               set -euo pipefail
               root="$GITHUB_WORKSPACE/$variant"
-              project="qb-prf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$variant"
+              project="qb-prf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-p$pair-$variant"
               test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$project")"
               test -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$project")"
               export QB_DB_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
@@ -92,7 +92,7 @@ jobs:
                 exit "$rc"
               }
               trap cleanup EXIT
-              echo "PRF_VARIANT=$variant SHA=$(git -C "$root" rev-parse HEAD)"
+              echo "PRF_PAIR=$pair PRF_VARIANT=$variant SHA=$(git -C "$root" rev-parse HEAD)"
               compose config --format json | python -c '
           import json,sys
           s=json.load(sys.stdin)["services"]
@@ -142,9 +142,6 @@ jobs:
               if test "$variant" = candidate; then expected=qb_ci_runtime; fi
               compose exec -T -e PRF_EXPECTED_ROLE="$expected" backend python -c '
           import os
-          assert os.environ["QB_POLL_ENABLED"]=="1"
-          assert os.environ["POLL_JOIN_MAX_NEW_IDENTITIES"]=="200"
-          assert os.environ["POLL_JOIN_WINDOW_SECONDS"]=="60"
           from sqlalchemy import create_engine,text
           e=create_engine(os.environ["DATABASE_URL"])
           with e.connect() as c:
@@ -156,16 +153,18 @@ jobs:
               # Same immutable generator image for both variants; separate CPU/memory
               # limits and a loopback-only API path on the hosted Linux runner.
               image_file="$RUNNER_TEMP/qb-prf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-generator"
-              if test "$variant" = reference; then
+              if test "$pair" = 1 && test "$variant" = reference; then
                 docker inspect --format '{{.Image}}' "$id" > "$image_file"
               fi
               image="$(cat "$image_file")"
               docker image inspect "$image" --format '{{.Id}}'
-              python - "$id" "$image" "$project-generator" "$candidate/tools/perf/poll_load.py" "$variant" <<'PY'
+              python - "$id" "$image" "$project-generator" "$candidate/tools/perf/quiz_load.py" "$variant" "$pair" <<'PY'
           import bisect, json, math, os, subprocess, sys, tempfile, time
           from datetime import datetime, timezone
 
-          backend, image, generator, harness, variant = sys.argv[1:]
+          backend, image, generator, harness, variant, pair = sys.argv[1:]
+          pair = int(pair)
+          assert pair in (1,2)
           def output(*args):
               return subprocess.check_output(args, text=True, timeout=10).strip()
 
@@ -177,10 +176,10 @@ jobs:
           assert cores == 2 and mem_limit == 1073741824
           assert "uvicorn" in output("docker","exec",backend,"sh","-c",
                                      "tr '\\000' ' ' </proc/1/cmdline")
-          print(json.dumps({"variant":variant,"backend_cpu_cores":cores,
+          print(json.dumps({"pair":pair,"variant":variant,"backend_cpu_cores":cores,
                             "backend_memory_limit_bytes":mem_limit,
                             "generator_cpu_cores":1,"generator_memory_limit_bytes":536870912,
-                            "clock_basis":"client monotonic HTTP durations; no cross-host delivery measurement"}))
+                            "clock_basis":"same hosted Linux kernel; no independent target clock claim"}))
           samples = []
           start = time.monotonic()
           def sample():
@@ -197,7 +196,7 @@ jobs:
                      "container_memory_bytes":memory}
               assert rss > 0 and memory > 0
               samples.append(row)
-              print(json.dumps({"variant":variant,"resource_sample":row,
+              print(json.dumps({"pair":pair,"variant":variant,"resource_sample":row,
                                 "utc":datetime.now(timezone.utc).isoformat()}),flush=True)
 
           # Generator receives only synthetic account material created inside its own
@@ -214,26 +213,26 @@ jobs:
               headers={"Content-Type":"application/json"},method="POST")
           with urlopen(request,timeout=15) as response:
               assert response.status==200 and json.load(response)["status"]=="registered"
-          result=subprocess.run([sys.executable,"/tmp/qb-prf-poll-load.py",
-              "--base-url",origin,"--participants","100","--mode","paced",
-              "--join-window","10","--vote-window","2","--isolated-test-confirmed"],
+          result=subprocess.run([sys.executable,"/tmp/qb-prf-quiz-load.py",
+              "--origin",origin,"--api-prefix","","--players","100","--questions","10",
+              "--seconds","10","--reconnect-players","20","--reconnect-mode","abort",
+              "--isolated-test-confirmed","--clocks-synchronized","--clock-error-ms","0"],
               env={**os.environ,"QB_PERF_EMAIL":email,"QB_PERF_PASSWORD":password},
               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=300)
           print(result.stdout,end="")
           assert result.returncode==0
           metrics=[json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
-          assert any(m.get("mode")=="paced" and m.get("participants")==100
-              and m.get("joins")==100 and m.get("votes")==100
-              and m.get("join_429")==0 and m.get("vote_429")==0
-              and m.get("distribution")==[25,25,25,25]
-              and m.get("host_display_match") is True and m.get("changed_vote_rejected") is True
-              for m in metrics)
+          assert any(m.get("answers_counted")==1000 and m.get("players")==100
+              and m.get("questions")==10 and m.get("planned_reconnects")==200
+              and m.get("answered_reconnects")==100
+              and 0 <= m.get("reconnect_p95_ms", -1) < 3000
+              and m.get("unexpected_disconnects")==0 for m in metrics)
           '''
           with tempfile.TemporaryFile(mode="w+t") as log:
               sample()
               proc = subprocess.Popen(["docker","run","--rm","-i","--name",generator,
                   "--network","host","--cpus","1","--memory","512m",
-                  "--mount",f"type=bind,source={harness},target=/tmp/qb-prf-poll-load.py,readonly",
+                  "--mount",f"type=bind,source={harness},target=/tmp/qb-prf-quiz-load.py,readonly",
                   "--entrypoint","python",image,"-"],stdin=subprocess.PIPE,
                   stdout=log,stderr=subprocess.STDOUT,text=True)
               try:
@@ -253,8 +252,18 @@ jobs:
                       proc.kill()
                       proc.wait(timeout=10)
                   log.seek(0)
-                  print(log.read(),end="")
+                  captured=log.read()
+                  print(captured,end="")
               assert proc.returncode==0, "Load generator failed"
+          metrics=[json.loads(line) for line in captured.splitlines() if line.startswith("{")]
+          result=[m for m in metrics if m.get("answers_counted")==1000]
+          assert len(result)==1, "Missing or duplicate workload summary"
+          m=result[0]
+          print("PRF_REPEAT_METRICS="+json.dumps({"pair":pair,"variant":variant,
+              "http_p95_ms":m["http_p95_ms"],"http_sample_count":m["http_sample_count"],
+              "delivery_p95_ms":m["question_delivery_p95_ms_estimate"],
+              "reconnect_p95_ms":m["reconnect_p95_ms"],"answers_counted":m["answers_counted"],
+              "planned_reconnects":m["planned_reconnects"],"unexpected_disconnects":m["unexpected_disconnects"]}),flush=True)
 
           assert len(samples)>=3
           times=[s["t"] for s in samples]
@@ -273,7 +282,7 @@ jobs:
               rolling.append((cpus[i]-at)/1e6/30/cores*100)
           peak_rss=max(s["rss_bytes"] for s in samples)
           peak_mem=max(s["container_memory_bytes"] for s in samples)
-          summary={"variant":variant,"scope":"entire generator load window including setup; not per-question phase",
+          summary={"pair":pair,"variant":variant,"scope":"entire generator load window including setup; not per-question phase",
                    "seconds":elapsed,"sample_count":len(samples),"mean_cpu_pct_of_limit":mean,
                    "max_rolling_30s_cpu_pct_of_limit":max(rolling) if rolling else None,
                    "peak_rss_bytes":peak_rss,"peak_rss_pct_of_limit":peak_rss/mem_limit*100,
@@ -281,9 +290,10 @@ jobs:
           print("PRF_RESOURCE_SUMMARY="+json.dumps(summary),flush=True)
           assert mean<70 and (not rolling or max(rolling)<70), "CPU gate failed"
           assert peak_rss/mem_limit<0.60 and peak_mem<mem_limit, "Memory gate failed"
-          print("PASS: 100 paced Poll participants and bounded runner resource gates")
+          print("PASS: 100x10 workload, 200 abrupt reconnects and bounded runner resource gates")
           PY
               test "$(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$id")" = 'false 0'
             )
           done
-          echo 'PRF-06 PASS: both immutable variants completed 100-participant paced Poll runner load; burst and concurrent Poll scenarios separate; target and repeatability evidence pending.'
+          done
+          echo 'PRF-07A PASS: two pairs in AB/BA order completed; comparative review and target evidence pending.'
