@@ -1,10 +1,10 @@
-name: AUTH Performance Regression 10x10
+name: AUTH Performance Regression 100x10
 
-# PRF-03: paired bounded runner regression; not physical or production capacity acceptance.
+# PRF-04: paired bounded runner regression; not physical or production capacity acceptance.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-03
+      - delivery/QB-AUTH-MP06-05-PRF-04
 
 permissions:
   contents: read
@@ -50,7 +50,7 @@ jobs:
           docker pull redis:7
           docker image inspect postgres:16 redis:7 --format '{{.Id}}'
 
-      - name: Paired sequential 10x10 with backend resource sampling
+      - name: Paired sequential 100x10 with backend resource sampling
         shell: bash
         run: |
           set -euo pipefail
@@ -210,7 +210,7 @@ jobs:
           with urlopen(request,timeout=15) as response:
               assert response.status==200 and json.load(response)["status"]=="registered"
           result=subprocess.run([sys.executable,"/tmp/qb-prf-quiz-load.py",
-              "--origin",origin,"--api-prefix","","--players","10","--questions","10",
+              "--origin",origin,"--api-prefix","","--players","100","--questions","10",
               "--seconds","10","--reconnect-players","0","--reconnect-mode","abort",
               "--isolated-test-confirmed","--clocks-synchronized","--clock-error-ms","0"],
               env={**os.environ,"QB_PERF_EMAIL":email,"QB_PERF_PASSWORD":password},
@@ -218,7 +218,7 @@ jobs:
           print(result.stdout,end="")
           assert result.returncode==0
           metrics=[json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
-          assert any(m.get("answers_counted")==100 and m.get("players")==10
+          assert any(m.get("answers_counted")==1000 and m.get("players")==100
               and m.get("questions")==10 and m.get("planned_reconnects")==0
               and m.get("unexpected_disconnects")==0 for m in metrics)
           '''
@@ -274,9 +274,9 @@ jobs:
           print("PRF_RESOURCE_SUMMARY="+json.dumps(summary),flush=True)
           assert mean<70 and (not rolling or max(rolling)<70), "CPU gate failed"
           assert peak_rss/mem_limit<0.60 and peak_mem<mem_limit, "Memory gate failed"
-          print("PASS: 10x10 workload and bounded runner resource gates")
+          print("PASS: 100x10 workload and bounded runner resource gates")
           PY
               test "$(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$id")" = 'false 0'
             )
           done
-          echo 'PRF-03 PASS: both immutable variants completed 10x10 runner load; target and repeatability evidence pending.'
+          echo 'PRF-04 PASS: both immutable variants completed 100x10 runner load; target and repeatability evidence pending.'
