@@ -1,18 +1,18 @@
-name: AUTH Performance Preflight
+name: AUTH Performance Regression 10x10
 
-# PRF-02: isolated topology and protocol smoke, not capacity acceptance.
+# PRF-03: paired bounded runner regression; not physical or production capacity acceptance.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-02
+      - delivery/QB-AUTH-MP06-05-PRF-03
 
 permissions:
   contents: read
 
 jobs:
-  paired-smoke:
+  paired-load:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       BASE_SHA: 222f040ea4fb98147e43277f1dcae36b7bb60d64
       CANDIDATE_SHA: 3651439feeda3c67e1113014f75123b8626af59b
@@ -50,7 +50,7 @@ jobs:
           docker pull redis:7
           docker image inspect postgres:16 redis:7 --format '{{.Id}}'
 
-      - name: Paired sequential disposable Compose preflight
+      - name: Paired sequential 10x10 with backend resource sampling
         shell: bash
         run: |
           set -euo pipefail
@@ -148,33 +148,135 @@ jobs:
           e.dispose()
           print("PASS: expected runtime login and empty synthetic user table")
           '
-              compose cp "$candidate/tools/perf/quiz_load.py" backend:/tmp/qb-prf-quiz-load.py
-              compose exec -T backend python - <<'PY'
+              # Same immutable generator image for both variants; separate CPU/memory
+              # limits and a loopback-only API path on the hosted Linux runner.
+              image_file="$RUNNER_TEMP/qb-prf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-generator"
+              if test "$variant" = reference; then
+                docker inspect --format '{{.Image}}' "$id" > "$image_file"
+              fi
+              image="$(cat "$image_file")"
+              docker image inspect "$image" --format '{{.Id}}'
+              python - "$id" "$image" "$project-generator" "$candidate/tools/perf/quiz_load.py" "$variant" <<'PY'
+          import bisect, json, math, os, subprocess, sys, tempfile, time
+          from datetime import datetime, timezone
+
+          backend, image, generator, harness, variant = sys.argv[1:]
+          def output(*args):
+              return subprocess.check_output(args, text=True, timeout=10).strip()
+
+          # Hosted Linux cgroup v2 is mandatory; unknown effective limits fail closed.
+          quota, period = map(int, output("docker","exec",backend,"cat",
+                                         "/sys/fs/cgroup/cpu.max").split())
+          cores = quota / period
+          mem_limit = int(output("docker","exec",backend,"cat","/sys/fs/cgroup/memory.max"))
+          assert cores == 2 and mem_limit == 1073741824
+          assert "uvicorn" in output("docker","exec",backend,"sh","-c",
+                                     "tr '\\000' ' ' </proc/1/cmdline")
+          print(json.dumps({"variant":variant,"backend_cpu_cores":cores,
+                            "backend_memory_limit_bytes":mem_limit,
+                            "generator_cpu_cores":1,"generator_memory_limit_bytes":536870912,
+                            "clock_basis":"same hosted Linux kernel; no independent target clock claim"}))
+          samples = []
+          start = time.monotonic()
+          def sample():
+              before = time.monotonic()
+              raw = output("docker","exec",backend,"sh","-c",
+                           "cat /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/memory.current /proc/1/status")
+              after = time.monotonic()
+              assert after - before < 2, "Sample collection too slow"
+              lines = raw.splitlines()
+              cpu = int(next(x.split()[1] for x in lines if x.startswith("usage_usec ")))
+              memory = int(next(x for x in lines if x.isdecimal()))
+              rss = int(next(x.split()[1] for x in lines if x.startswith("VmRSS:"))) * 1024
+              row = {"t": (before+after)/2-start, "cpu_us":cpu, "rss_bytes":rss,
+                     "container_memory_bytes":memory}
+              assert rss > 0 and memory > 0
+              samples.append(row)
+              print(json.dumps({"variant":variant,"resource_sample":row,
+                                "utc":datetime.now(timezone.utc).isoformat()}),flush=True)
+
+          # Generator receives only synthetic account material created inside its own
+          # container, never database credentials or the runner environment.
+          client = '''
           import json, os, secrets, subprocess, sys
           from urllib.request import Request,urlopen
           from uuid import uuid4
           email=f"prf-{uuid4().hex}@example.com"
           password=secrets.token_urlsafe(24)
-          origin="http://localhost:8000"
+          origin="http://127.0.0.1:8001"
           request=Request(origin+"/auth/register",
               data=json.dumps({"email":email,"password":password}).encode(),
               headers={"Content-Type":"application/json"},method="POST")
           with urlopen(request,timeout=15) as response:
               assert response.status==200 and json.load(response)["status"]=="registered"
           result=subprocess.run([sys.executable,"/tmp/qb-prf-quiz-load.py",
-              "--origin",origin,"--api-prefix","","--players","5","--questions","2",
-              "--seconds","10","--reconnect-players","2","--reconnect-mode","abort",
+              "--origin",origin,"--api-prefix","","--players","10","--questions","10",
+              "--seconds","10","--reconnect-players","0","--reconnect-mode","abort",
               "--isolated-test-confirmed","--clocks-synchronized","--clock-error-ms","0"],
               env={**os.environ,"QB_PERF_EMAIL":email,"QB_PERF_PASSWORD":password},
-              stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=180)
+              stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=300)
           print(result.stdout,end="")
           assert result.returncode==0
           metrics=[json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
-          assert any(m.get("answers_counted")==10 and m.get("planned_reconnects")==4
-              and m.get("answered_reconnects")==2 and m.get("unexpected_disconnects")==0 for m in metrics)
-          print("PASS: paired environment protocol smoke; not capacity evidence")
+          assert any(m.get("answers_counted")==100 and m.get("players")==10
+              and m.get("questions")==10 and m.get("planned_reconnects")==0
+              and m.get("unexpected_disconnects")==0 for m in metrics)
+          '''
+          with tempfile.TemporaryFile(mode="w+t") as log:
+              sample()
+              proc = subprocess.Popen(["docker","run","--rm","-i","--name",generator,
+                  "--network","host","--cpus","1","--memory","512m",
+                  "--mount",f"type=bind,source={harness},target=/tmp/qb-prf-quiz-load.py,readonly",
+                  "--entrypoint","python",image,"-"],stdin=subprocess.PIPE,
+                  stdout=log,stderr=subprocess.STDOUT,text=True)
+              try:
+                  proc.stdin.write(client)
+                  proc.stdin.close()
+                  deadline = time.monotonic()+360
+                  while proc.poll() is None:
+                      assert time.monotonic()<deadline, "Generator deadline"
+                      time.sleep(1)
+                      sample()
+                  if time.monotonic()-start-samples[-1]["t"]>0.05:
+                      sample()
+              finally:
+                  if proc.poll() is None:
+                      subprocess.run(["docker","rm","-f",generator],stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL,timeout=10,check=False)
+                      proc.kill()
+                      proc.wait(timeout=10)
+                  log.seek(0)
+                  print(log.read(),end="")
+              assert proc.returncode==0, "Load generator failed"
+
+          assert len(samples)>=3
+          times=[s["t"] for s in samples]
+          cpus=[s["cpu_us"] for s in samples]
+          assert all(0 < b-a <= 3 for a,b in zip(times,times[1:])), "Incomplete sampling"
+          assert all(b>=a for a,b in zip(cpus,cpus[1:])), "CPU counter reset"
+          elapsed=times[-1]-times[0]
+          mean=(cpus[-1]-cpus[0])/1e6/elapsed/cores*100
+          rolling=[]
+          for i,t in enumerate(times):
+              target=t-30
+              if target<times[0]:
+                  continue
+              j=bisect.bisect_right(times,target)-1
+              at=cpus[j]+(cpus[j+1]-cpus[j])*(target-times[j])/(times[j+1]-times[j])
+              rolling.append((cpus[i]-at)/1e6/30/cores*100)
+          peak_rss=max(s["rss_bytes"] for s in samples)
+          peak_mem=max(s["container_memory_bytes"] for s in samples)
+          summary={"variant":variant,"scope":"entire generator load window including setup; not per-question phase",
+                   "seconds":elapsed,"sample_count":len(samples),"mean_cpu_pct_of_limit":mean,
+                   "max_rolling_30s_cpu_pct_of_limit":max(rolling) if rolling else None,
+                   "peak_rss_bytes":peak_rss,"peak_rss_pct_of_limit":peak_rss/mem_limit*100,
+                   "peak_container_memory_bytes":peak_mem}
+          print("PRF_RESOURCE_SUMMARY="+json.dumps(summary),flush=True)
+          assert mean<70 and (not rolling or max(rolling)<70), "CPU gate failed"
+          assert peak_rss/mem_limit<0.60 and peak_mem<mem_limit, "Memory gate failed"
+          print("PASS: 10x10 workload and bounded runner resource gates")
           PY
               test "$(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$id")" = 'false 0'
             )
           done
-          echo 'PRF-02 PASS: both immutable variants completed isolated smoke; full target measurement pending.'
+          echo 'PRF-03 PASS: both immutable variants completed 10x10 runner load; target and repeatability evidence pending.'
