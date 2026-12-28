@@ -237,7 +237,7 @@ jobs:
           docker compose run --rm --no-deps -T \
             -e PYTHONPATH=/ci-source:/app \
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
-            backend python -m unittest local_tools.test_provision_database -v
+            backend python -m unittest local_tools.test_provision_database local_tools.test_fresh_target_contract -v
 
       - name: Verify fresh local installation over isolated Unix socket
         shell: bash
