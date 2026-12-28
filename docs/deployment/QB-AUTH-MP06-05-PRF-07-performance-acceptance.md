@@ -62,3 +62,54 @@ Finding state: OPEN, targeted investigation required before unconditional compar
 - MP06-05 engineering evidence is ready for scoped review, not unconditional closure. Physical Windows/Docker, real existing records, protected backup restore, target capacity and operator acceptance remain outstanding.
 - MP06-06 production credential/role split, independent review, and Production Security Gate remain NO-GO. Do not merge to main or deploy based on this record.
 - The PRF-07D report must have its own delivery CI. No runtime changes in this report.
+
+## 6. PRF-08A–D: bounded follow-up and final engineering disposition (2026-12-28)
+
+Reviewed immutable delivery: `a5048a3f23ac56eb6099f22d1965f7b4a916a15e` (PRF-08D). Same reference/candidate source SHAs and disposable hosted comparison boundary in section 1. PRF-08A uses existing opt-in telemetry; PRF-08B–D patch only temporary CI checkouts, not the tracked product source or production environment. The probes are diagnostic, so they do not establish a statistically robust endpoint percentile or eliminate instrumentation effects. The source/configuration comparison is not a controlled role-only experiment.
+
+| Gate | Exact reviewed SHA | Performance CI evidence | Result |
+|---|---|---|---|
+| PRF-08A — application boundary | `d1cbdd4787395aaf6280872bf110c149bc42584f` | [52238295803](https://github.com/dengwensha/QuizBlast-Enterprise-Base-v1.0.0-MASTER-/actions/runs/52238295803) | PASS |
+| PRF-08B — six start phases | `1838c80b5bc6e2ee074aa7dfbf55a00d607b459c` | [52240394438](https://github.com/dengwensha/QuizBlast-Enterprise-Base-v1.0.0-MASTER-/actions/runs/52240394438) | PASS |
+| PRF-08C — five persistence phases | `eeb659fa9e349533ed9c718ad616bfb7f214f5db` | [52243911541](https://github.com/dengwensha/QuizBlast-Enterprise-Base-v1.0.0-MASTER-/actions/runs/52243911541) | PASS |
+| PRF-08D — commit boundary | `a5048a3f23ac56eb6099f22d1965f7b4a916a15e` | [52249339431](https://github.com/dengwensha/QuizBlast-Enterprise-Base-v1.0.0-MASTER-/actions/runs/52249339431) | PASS |
+
+PRF-08D exact-head [Production Build Verification](https://github.com/dengwensha/QuizBlast-Enterprise-Base-v1.0.0-MASTER-/actions/runs/52249339346) and [Migration Foundation Security](https://github.com/dengwensha/QuizBlast-Enterprise-Base-v1.0.0-MASTER-/actions/runs/52249339358) also succeeded. PRF-08A–D comprised 4+4+8+8=24 runs, each 100 players x 10 questions, 1,000 answers counted and 200 planned abrupt reconnects, with zero unexpected disconnects: 24,000 counted answers and 4,800 planned reconnects across both variants. All established absolute thresholds passed. This is additional evidence, not independent target/physical acceptance.
+
+- PRF-08A: both orders showed about 46 ms extra application time in start_game; transport/residual durations remained similar.
+- PRF-08B: AB persistence 3.707 vs 45.247 ms; BA 3.722 vs 4.350 ms. Elevated application time was localized to the durable persistence phase when reproduced.
+- PRF-08C: commit (including ORM flush) 2.708 vs 77.754 ms in pair 1, and 2.138 vs 2.469, 2.471 vs 2.353, 2.326 vs 2.531 ms in the remaining pairs. The intermittent elevation was localized to Session.commit in the elevated run; no cause within it was demonstrated.
+- PRF-08D: no recurrence of the start_game elevation in any of the four paired runs. Flush/driver probes observed normal timings. This is not proof of a fix; no product optimization was made.
+
+PRF-08D start timing in ms, reference / candidate:
+
+| Pair | Client start_game | Session.commit | ORM flush | DBAPI/Dialect commit |
+|---|---:|---:|---:|---:|
+| 1 (AB) | 8.035 / 8.050 | 2.793 / 2.830 | 2.125 / 2.149 | 0.252 / 0.258 |
+| 2 (BA) | 7.277 / 7.794 | 2.725 / 3.191 | 2.063 / 2.520 | 0.223 / 0.260 |
+| 3 (AB) | 7.929 / 8.029 | 2.793 / 2.860 | 2.104 / 2.180 | 0.285 / 0.254 |
+| 4 (BA) | 7.754 / 8.009 | 2.713 / 2.843 | 2.057 / 2.157 | 0.260 / 0.274 |
+
+No basis to attribute the previous elevated commit to ORM flush, DBAPI commit, disk/WAL, lock wait, infrastructure, or database role. The driver probe measures the dialect call (not isolated server/disk time).
+
+PRF-08D control API p95 (reference / candidate): 22.9/22.7, 23.0/41.5, 22.5/169.5, 23.3/47.3 ms. Job 161576698066 operation records show the candidate p95 samples for pairs 2–4 are next_question (41.537 ms), reveal_leaderboard (169.498 ms; application 166.75 ms), and add_question (47.277 ms), respectively; not start_game. All within the established 500 ms gate. Maximum delivery p95 was 288.4 ms reference and 23.3 ms candidate; maximum reconnect p95 1371.2 ms reference and 877.6 ms candidate; max rolling CPU 4.77%/4.64%, peak RSS 11.95%/11.87% of limit. Reference and candidate both met the absolute thresholds. These are per-run maxima, not pooled quantiles. The other endpoint elevations and reference delivery outlier are retained as observations under PRF-HTTP-01 / related timing variability, not evidence of a shared cause.
+
+### Decision
+
+- Absolute CI performance acceptance: PASS for tested isolated workloads.
+- Comparative regression acceptance: CONDITIONAL. PRF-HTTP-01 remains OPEN; root cause unproven, not fixed, not waived. Owner agreed in the conversation to stop routine diagnostic expansion after PRF-08D unless a critical new finding requires it, and to proceed to independent review. That approval is a workflow decision, not acceptance of the open technical risk or authorization to deploy.
+- Planned performance diagnostic work: complete. Reopen targeted investigation if an absolute gate fails, integrity/security degrades, or senior reviewer finds a blocking regression. No additional diagnosis or tuning by default.
+- MP06-05 independent review and physical/operator acceptance: HOLD. Production Security Gate: NO-GO.
+
+## 7. MP06-05 independent Senior Review brief
+
+Review request, not a completed independent review. Review immutable **product candidate** `3651439feeda3c67e1113014f75123b8626af59b` against `222f040ea4fb98147e43277f1dcae36b7bb60d64`; separately review diagnostic delivery `a5048a3f23ac56eb6099f22d1965f7b4a916a15e` against the candidate. The product delta includes runtime startup guard, restricted CI role/provisioning, compatibility and restore tests/tools, and documentation (15 changed paths). The PRF delta from the candidate comprises only `.github/workflows/auth-perf-preflight.yml` and this performance acceptance document at the reviewed SHA; diagnostic edits are never part of a deployed product. Read [LDC-08 acceptance](QB-AUTH-MP06-05-LDC-08-acceptance.md) and [local database runbook](QB-AUTH-MP06-05-LDC-07-local-database-runbook.md) as companion records.
+
+Review tasks:
+1. Verify fail-closed startup schema/identity guard, no application runtime DDL, and privilege boundary in isolated role tests. Distinguish CI role separation from actual permanent production/standard Compose credential separation.
+2. Verify compatibility and rollback/restore evidence and test quality, including negative authorization tests and synthetic vs actual records. No live data, credentials, or protected backups in CI.
+3. Verify PRF evidence, absolute gates, workload/CPU/memory boundaries, paired-order methodology and limitations. Evaluate whether open PRF-HTTP-01 and other endpoint variability are blocking or conditionally acceptable. Provide rationale, responsible owner, measurable follow-up/monitoring and reopening criteria if proposing risk acceptance.
+4. Define physical/operator test checklist and prerequisites: Windows installation on authorized isolated target, real existing records with approved protection, restore to separate target with integrity checks, target capacity and operator acceptance. No source overwrite or live deployment.
+5. Issue PASS / CONDITIONAL PASS / FAIL scoped to the reviewed commit, classify mandatory/blocking versus non-blocking findings and explicitly state whether MP06-05 and MP06-06 can progress. Do not equate engineering CI with product or production approval.
+
+This PRF-08E update is documentation only; its own exact-head delivery CI and remote verification are required. No merge, deployment, permanent runtime role change, or local operator action is authorized.
