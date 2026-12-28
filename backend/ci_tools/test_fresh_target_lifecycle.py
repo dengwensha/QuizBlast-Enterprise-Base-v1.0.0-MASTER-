@@ -99,6 +99,60 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((f.events, f.checkpoints, f.data), before)
         self.assertEqual(life.state, 'BOUND_TERMINAL')
 
+    def test_mount_order_variation_across_repeat_and_prestart(self):
+        from ci_tools.test_fresh_role_setup import ProvisionAdmin
+
+        class PermutedEngine(FixtureEngine):
+            def __init__(self):
+                super().__init__()
+                self.bound_count = 0
+
+            def bound(self, *args):
+                evidence = super().bound(*args)
+                self.bound_count += 1
+                # Docker may present the same two mounts in either order.
+                # Both repeat and immediate pre-start must use semantic proof.
+                if self.bound_count > 1:
+                    evidence['container']['mounts'].reverse()
+                return evidence
+
+        f = PermutedEngine()
+        admin = ProvisionAdmin(f)
+        life = FreshTargetLifecycle(f, f.command)
+        with patch('ci_tools.fresh_target_lifecycle.AdminBootstrap', return_value=admin):
+            self.assertEqual(life.run_provision().container_id, CID)
+        self.assertEqual(life.state, 'PROVISIONED_TERMINAL')
+        self.assertEqual(admin.calls, ['create', 'start', 'verify', 'provision', 'verify'])
+        self.assertEqual(f.bound_count, 3)
+
+    def test_real_mount_changes_at_repeat_or_prestart_still_rejected(self):
+        from ci_tools.test_fresh_role_setup import ProvisionAdmin
+
+        class ChangedEngine(FixtureEngine):
+            def __init__(self, phase):
+                super().__init__()
+                self.bound_count = 0
+                self.phase = phase
+
+            def bound(self, *args):
+                evidence = super().bound(*args)
+                self.bound_count += 1
+                if self.bound_count == self.phase:
+                    evidence['container']['mounts'].reverse()
+                    evidence['container']['mounts'][0]['rw'] = False
+                return evidence
+
+        for phase in (2, 3):
+            with self.subTest(phase=phase):
+                f = ChangedEngine(phase)
+                admin = ProvisionAdmin(f)
+                life = FreshTargetLifecycle(f, f.command)
+                with patch('ci_tools.fresh_target_lifecycle.AdminBootstrap', return_value=admin):
+                    with self.assertRaisesRegex(FreshTargetError, '^MOUNT_ACCESS$'):
+                        life.run_provision()
+                self.assertEqual(life.state, 'QUARANTINED')
+                self.assertEqual(admin.calls, ['create'])
+
     def test_partial_faults_quarantine_no_resume(self):
         for fault, reason, mutations in [
                 ('preexisting', 'DOCKER_CHECKPOINT_CONFLICT', 0),

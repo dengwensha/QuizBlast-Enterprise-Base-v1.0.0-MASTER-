@@ -148,7 +148,9 @@ class FreshTargetLifecycle:
         match = validate_bound(intent, allocated, bound)
         require(match.container_id == cid, 'LIFECYCLE_BOUND')
         repeat = adapter.bound(intent, cid, image)
-        require(validate_bound(intent, allocated, repeat) == match and repeat == bound,
+        # validate_bound checks every mount field and the exact consumer set;
+        # its immutable match is order independent, unlike raw mount lists.
+        require(validate_bound(intent, allocated, repeat) == match,
                 'LIFECYCLE_SNAPSHOT_CHANGED')
         wrong = 'sha256:' + ('1' * 64 if image != 'sha256:' + '1' * 64 else '2' * 64)
         try:
@@ -160,7 +162,7 @@ class FreshTargetLifecycle:
         if admin is not None:
             self._set_state('BOOTSTRAPPING')
             latest = adapter.bound(intent, cid, image)
-            require(validate_bound(intent, allocated, latest) == match and latest == bound,
+            require(validate_bound(intent, allocated, latest) == match,
                     'BOOTSTRAP_PRESTART_CHANGED')
             require(adapter.engine() == engine, 'BOOTSTRAP_ENGINE')
             admin.start(cid)
