@@ -1,11 +1,11 @@
-name: AUTH Start Game Timing Boundary
+name: AUTH Start Game Phase Timing
 
-# PRF-08A: paired client/application timing with existing opt-in telemetry.
-# No product source edits; diagnostic runs alone cannot establish root cause.
+# PRF-08B: phase timing in temporary CI checkouts, never committed product code.
+# Same diagnostic patch applied to both immutable variants; not causal role proof.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-08A
+      - delivery/QB-AUTH-MP06-05-PRF-08B
 
 permissions:
   contents: read
@@ -50,7 +50,49 @@ jobs:
           docker pull postgres:16
           docker pull redis:7
           docker image inspect postgres:16 redis:7 --format '{{.Id}}'
-          # Instrument a temporary copy of the common harness, not either product.
+          # Instrument the identical start_game handler in disposable build checkouts.
+          python - reference/backend/app/main.py candidate/backend/app/main.py <<'PHASE'
+          import ast, hashlib, pathlib, sys
+          paths = [pathlib.Path(p) for p in sys.argv[1:]]
+          def extract(code):
+              begin = code.index("async def start_game(")
+              end = code.index("@app.post('/pause-game/{room_pin}')", begin)
+              return code[begin:end], begin, end
+          originals = [p.read_text() for p in paths]
+          blocks = [extract(code)[0] for code in originals]
+          assert blocks[0] == blocks[1], "Start handler differs at immutable sources"
+          block = blocks[0]
+          def replace_once(old, new):
+              global block
+              assert block.count(old) == 1, "Unexpected start handler anchor"
+              block = block.replace(old, new, 1)
+          replace_once("    authorization: str | None = Header(default=None),\n):\n    email =",
+                       "    authorization: str | None = Header(default=None),\n    response: Response = None,\n):\n    ticks = [time.perf_counter()]\n    email =")
+          replace_once("    if room_pin in pending_answers:", "    ticks.append(time.perf_counter())\n    if room_pin in pending_answers:")
+          replace_once("    if not get_room_questions(room_pin):", "    ticks.append(time.perf_counter())\n    if not get_room_questions(room_pin):")
+          replace_once("    initial_scores = {", "    ticks.append(time.perf_counter())\n    initial_scores = {")
+          replace_once("    try:\n        persist_loop_transition", "    ticks.append(time.perf_counter())\n    try:\n        persist_loop_transition")
+          replace_once("    game_tasks[room_pin] = asyncio.create_task(", "    ticks.append(time.perf_counter())\n    game_tasks[room_pin] = asyncio.create_task(")
+          replace_once("    return {'status': 'started'}", """    ticks.append(time.perf_counter())
+              names = ('auth', 'guards', 'questions', 'scores', 'persist', 'schedule')
+              if response is not None:
+                  response.headers['Server-Timing'] = ', '.join(
+                      f'quiz-start-{name};dur={(b-a)*1000:.3f}'
+                      for name, a, b in zip(names, ticks, ticks[1:]))
+              return {'status': 'started'}""")
+          for path, code in zip(paths, originals):
+              _, begin, end = extract(code)
+              result = code[:begin] + block + code[end:]
+              ast.parse(result)
+              path.write_text(result)
+              print("PRF_PROBE_SHA256="+hashlib.sha256(result.encode()).hexdigest())
+          print("PASS: identical bounded phase probe in disposable source checkouts")
+          PHASE
+          for variant in reference candidate; do
+            test "$(git -C "$variant" diff --name-only)" = backend/app/main.py
+            git -C "$variant" diff --check
+          done
+          # Instrument a temporary copy of the common harness.
           python - "$GITHUB_WORKSPACE/candidate/tools/perf/quiz_load.py" "$RUNNER_TEMP/qb-prf-diag.py" <<'DIAG'
           import ast, pathlib, sys, textwrap
           src, dest = map(pathlib.Path, sys.argv[1:])
@@ -84,8 +126,24 @@ jobs:
                   require(len(apps) == 1, "Missing or duplicate quiz-app timing")
                   app_ms = float(apps[0])
                   require(math.isfinite(app_ms) and app_ms >= 0, "Invalid application duration")
-                  http_operations.append({"operation":operation,"ms":round(elapsed,3),
-                      "app_ms":app_ms,"residual_ms":round(elapsed-app_ms,3)})
+                  record = {"operation":operation,"ms":round(elapsed,3),
+                      "app_ms":app_ms,"residual_ms":round(elapsed-app_ms,3)}
+                  if operation == "start_game":
+                      phases = {}
+                      for header in server_timings:
+                          for item in header.split(","):
+                              key, sep, value = item.strip().partition(";dur=")
+                              if key.startswith("quiz-start-"):
+                                  phase = key[len("quiz-start-"):]
+                                  require(sep and phase not in phases, "Invalid duplicate phase")
+                                  phases[phase] = float(value)
+                      require(set(phases) == {"auth","guards","questions","scores","persist","schedule"},
+                              "Incomplete start phase metrics")
+                      require(all(math.isfinite(v) and v >= 0 for v in phases.values()), "Invalid phase duration")
+                      require(sum(phases.values()) <= app_ms + 0.05, "Phase durations exceed application duration")
+                      record["phases_ms"] = phases
+                      record["app_outside_measured_phases_ms"] = round(app_ms-sum(phases.values()),3)
+                  http_operations.append(record)
           '''.strip("\n"))
           anchor='    print(json.dumps({"players": args.players, "questions": args.questions,'
           replace_once(anchor,'    print(json.dumps({"http_operations": http_operations}))\n'+anchor)
@@ -94,7 +152,7 @@ jobs:
           print("PASS: sanitized diagnostic harness copy compiled")
           DIAG
 
-      - name: Compare client and application timing in AB/BA order
+      - name: Compare start-game phases in AB/BA order
         shell: bash
         run: |
           set -euo pipefail
@@ -314,7 +372,7 @@ jobs:
           assert len(operations)==1 and len(operations[0])==35
           rows=operations[0]
           starts=[r for r in rows if r["operation"]=="start_game"]
-          assert len(starts)==1
+          assert len(starts)==1 and len(starts[0]["phases_ms"])==6
           assert all(math.isfinite(r[k]) for r in rows for k in ("ms","app_ms","residual_ms"))
           print("PRF_HTTP_OPERATIONS="+json.dumps({"pair":pair,"mode":mode,"variant":variant,"samples":rows}),flush=True)
           print("PRF_START_TIMING="+json.dumps({"pair":pair,"variant":variant,**starts[0]}),flush=True)
@@ -355,4 +413,4 @@ jobs:
             )
           done
           done
-          echo 'PRF-08A PASS: four telemetry-enabled workloads; timing boundary review pending.'
+          echo 'PRF-08B PASS: four phase-instrumented workloads; timing review pending.'
