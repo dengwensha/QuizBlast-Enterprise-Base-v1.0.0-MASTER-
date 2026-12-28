@@ -50,17 +50,17 @@ def _cid(value):
     return value
 
 
-def _run(args, secret_env=None):
+def _run(args, secret_env=None, *, input_text=None):
     hosted_guard()
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('PG', 'POSTGRES_'))}
+           if not k.startswith(('PG', 'POSTGRES_', 'QB_FRESH_'))}
     if secret_env is not None:
         env.update(secret_env)
     try:
         result = subprocess.run(
             ['docker', '--host', 'unix:///var/run/docker.sock', *args],
             capture_output=True, text=True, encoding='utf-8', timeout=35,
-            check=False, env=env)
+            check=False, env=env, input=input_text)
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         raise FreshTargetError('BOOTSTRAP_TRANSPORT') from None
     return result
@@ -87,6 +87,12 @@ class AdminBootstrap:
                       {'POSTGRES_PASSWORD': self._password})
         require(result.returncode == 0, 'BOOTSTRAP_CREATE')
         return _cid(result.stdout.strip())
+
+    def provision_local(self, cid, system_id):
+        # The same fresh lifecycle revalidates the running binding before and
+        # after this one-shot role/database operation.
+        from ci_tools.fresh_role_setup import provision
+        provision(cid, self._password, system_id)
 
     def start(self, cid):
         result = _run(('container', 'start', _cid(cid)))

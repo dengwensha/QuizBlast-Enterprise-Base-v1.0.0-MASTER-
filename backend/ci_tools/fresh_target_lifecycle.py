@@ -3,8 +3,9 @@
 Exclusive trusted runner assumption; process lock protects cooperating
 controllers only. No protection against another process or daemon admin.
 Only the explicit bootstrap mode starts the same verified PG container
-and runs constant read-only administrative probes. No SQL mutation, cleanup,
-resume, or externally supplied intent/receipts. Interrupted resources remain quarantined on disposable runner.
+and runs constant read-only administrative probes. Explicit provisioning
+mode additionally creates the fixed database and restricted roles. No baseline
+DDL, cleanup, resume, or externally supplied intent/receipts. Interrupted resources remain quarantined on disposable runner.
 """
 import re
 import secrets
@@ -52,7 +53,10 @@ class FreshTargetLifecycle:
     def run_bootstrap(self):
         return self._run(bootstrap=True)
 
-    def _run(self, *, bootstrap):
+    def run_provision(self):
+        return self._run(bootstrap=True, provision=True)
+
+    def _run(self, *, bootstrap, provision=False):
         with self._state_lock:
             require(self._state == 'NEW', 'LIFECYCLE_REPLAY')
             self._state = 'CONSUMED'
@@ -62,8 +66,9 @@ class FreshTargetLifecycle:
             locked = _PROCESS_LOCK.acquire(blocking=False)
             require(locked, 'LIFECYCLE_BUSY')
             admin = AdminBootstrap() if bootstrap else None
-            match = self._allocate_and_bind(admin)
-            self._set_state('BOOTSTRAP_TERMINAL' if bootstrap else 'BOUND_TERMINAL')
+            match = self._allocate_and_bind(admin, provision=provision)
+            self._set_state('PROVISIONED_TERMINAL' if provision else
+                            'BOOTSTRAP_TERMINAL' if bootstrap else 'BOUND_TERMINAL')
             return match
         except BaseException:
             self._set_state('QUARANTINED')
@@ -84,7 +89,7 @@ class FreshTargetLifecycle:
                 'LIFECYCLE_VOLUME_CHANGED')
         return snapshot, fingerprints
 
-    def _allocate_and_bind(self, admin=None):
+    def _allocate_and_bind(self, admin=None, *, provision=False):
         adapter, command = self._adapter, self._command
         engine = adapter.engine()
         op, data_id, sock_id = (secrets.token_hex(16) for _ in range(3))
@@ -162,8 +167,17 @@ class FreshTargetLifecycle:
             live = validate_running(intent, allocated, adapter.running(intent, cid, image))
             require(live.allocation == match.allocation and live.container_id == cid,
                     'BOOTSTRAP_TARGET_CHANGED')
-            admin.verify(cid)
+            system_id = admin.verify(cid)
             final = validate_running(intent, allocated, adapter.running(intent, cid, image))
             require(final == live, 'BOOTSTRAP_TARGET_CHANGED')
+            if provision:
+                self._set_state('PROVISIONING')
+                before = validate_running(intent, allocated, adapter.running(intent, cid, image))
+                require(before == live, 'ROLE_SETUP_TARGET_CHANGED')
+                admin.provision_local(cid, system_id)
+                require(admin.verify(cid) == system_id, 'ROLE_SETUP_SERVER_CHANGED')
+                after = validate_running(intent, allocated, adapter.running(intent, cid, image))
+                require(after == live, 'ROLE_SETUP_TARGET_CHANGED')
+                return after
             return final
         return match
