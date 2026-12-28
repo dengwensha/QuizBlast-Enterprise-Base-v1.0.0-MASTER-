@@ -67,10 +67,10 @@ class LocalProvisionTests(unittest.TestCase):
         conn.execute.side_effect = execute
         with patch.object(p, "create_engine", return_value=engine), \
                 patch.object(p, "load_revision"), patch.object(p, "load_contract"), \
-                patch.object(p.Operations, "context") as ddl:
+                patch.object(p, "Operations") as operations:
             with self.assertRaisesRegex(p.LocalProvisionError, "^Local database already initialized$"):
                 p.initialize([p.CONFIRM], self.env)
-            ddl.assert_not_called()
+            operations.context.assert_not_called()
         lock = "SELECT pg_catalog.pg_advisory_xact_lock(62060503)"
         self.assertEqual(statements[-3:], [p._IDENTITY_SQL, lock, p._IDENTITY_SQL])
         self.assertNotIn(p._EMPTY_SQL, statements)
