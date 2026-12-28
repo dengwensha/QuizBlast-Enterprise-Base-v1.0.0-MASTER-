@@ -212,31 +212,49 @@ class DockerEvidence:
         self._same_engine(intent.engine_id)
         return observed
 
+    @staticmethod
+    def _owned(obj, i, container=False):
+        label_field = 'Config.Labels' if container else 'Labels'
+        _check(label_field in obj, 'DOCKER_SHAPE')
+        labels = _labels(obj[label_field])
+        name = obj.get('Name')
+        _check(type(name) is str, 'DOCKER_SHAPE')
+        name = name.removeprefix('/')
+        return (name == i.project or name.startswith(i.project + '-') or
+                name.startswith(i.project + '_') or
+                labels.get('com.docker.compose.project') == i.project or
+                labels.get(_PREFIX + 'project') == i.project or
+                labels.get(_PREFIX + 'operation') == i.operation_id)
+
     def absence(self, intent_value):
         i = validate_intent(intent_value)
         observed = self.inventory(intent_value)
-        def owned(obj, container=False):
-            label_field = 'Config.Labels' if container else 'Labels'
-            _check(label_field in obj, 'DOCKER_SHAPE')
-            labels = _labels(obj[label_field])
-            name = obj.get('Name')
-            _check(type(name) is str, 'DOCKER_SHAPE')
-            name = name.removeprefix('/')
-            return (name == i.project or name.startswith(i.project + '-') or
-                    name.startswith(i.project + '_') or
-                    labels.get('com.docker.compose.project') == i.project or
-                    labels.get(_PREFIX + 'project') == i.project or
-                    labels.get(_PREFIX + 'operation') == i.operation_id)
         consumers = self._consumers(observed, i)
         volumes = {v['Name'] for v in observed['volume']}
-        containers_absent = not any(owned(c, True) for c in observed['container'])
-        networks_absent = not any(owned(n) for n in observed['network'])
+        containers_absent = not any(self._owned(c, i, True) for c in observed['container'])
+        networks_absent = not any(self._owned(n, i) for n in observed['network'])
         return dict(complete=True, project_absent=containers_absent and networks_absent
-                    and not any(owned(v) for v in observed['volume']),
+                    and not any(self._owned(v, i) for v in observed['volume']),
                     containers_absent=containers_absent, networks_absent=networks_absent,
                     data_absent=i.data_volume not in volumes,
                     socket_absent=i.socket_volume not in volumes,
                     consumers_absent=not any(consumers.values()))
+
+    def allocation_checkpoint(self, intent_value, purposes):
+        """Require exactly the already-created volumes, and no consumers."""
+        i = validate_intent(intent_value)
+        _check(type(purposes) is tuple and purposes in ((), ('data',), ('data', 'socket')),
+               'DOCKER_CHECKPOINT_PHASE')
+        observed = self.inventory(intent_value)
+        _check(not any(self._owned(c, i, True) for c in observed['container'])
+               and not any(self._owned(n, i) for n in observed['network'])
+               and not any(self._consumers(observed, i).values()), 'DOCKER_CHECKPOINT_CONFLICT')
+        names = {getattr(i, p + '_volume'): p for p in purposes}
+        owned = [v for v in observed['volume'] if self._owned(v, i) or
+                 v.get('Name') in (i.data_volume, i.socket_volume)]
+        _check(len(owned) == len(names) and {v.get('Name') for v in owned} == set(names),
+               'DOCKER_CHECKPOINT_CONFLICT')
+        return {names[v['Name']]: normalize_volume(v) for v in owned}
 
     @staticmethod
     def _consumers(observed, intent):
@@ -265,6 +283,11 @@ class DockerEvidence:
         observed = self.inventory(intent_value)
         matches = [c for c in observed['container'] if c['Id'] == container_id]
         _check(len(matches) == 1, 'DOCKER_CONTAINER')
+        _check(not any(c['Id'] != container_id and self._owned(c, i, True)
+                       for c in observed['container'])
+               and not any(self._owned(n, i) for n in observed['network'])
+               and not any(self._owned(v, i) and v['Name'] not in (i.data_volume, i.socket_volume)
+                           for v in observed['volume']), 'DOCKER_BOUND_CONFLICT')
         volumes = {purpose: [v for v in observed['volume'] if v['Name'] == name]
                    for purpose, name in (('data', i.data_volume), ('socket', i.socket_volume))}
         _check(all(len(v) == 1 for v in volumes.values()), 'DOCKER_VOLUME')

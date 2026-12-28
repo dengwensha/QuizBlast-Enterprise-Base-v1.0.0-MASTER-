@@ -1,0 +1,144 @@
+"""One-shot hosted fixture lifecycle; not an operator provisioning entry point.
+
+Exclusive trusted runner assumption; process lock protects cooperating
+controllers only. No protection against another process or daemon admin.
+Never starts a container, writes SQL, cleans up, resumes, or accepts external
+intent/receipts. Interrupted resources remain quarantined on disposable runner.
+"""
+import re
+import secrets
+from threading import Lock
+
+from local_tools.docker_evidence import hosted_guard
+from local_tools.fresh_target_contract import (
+    FreshTargetError, validate_allocation, validate_bound, validate_intent, validate_volume,
+)
+
+_PROCESS_LOCK = Lock()
+_CONSUMED_OPERATIONS = set()  # process lifetime only; never persisted as a permit
+_FLAGS = ('complete', 'project_absent', 'containers_absent', 'networks_absent',
+          'data_absent', 'socket_absent', 'consumers_absent')
+
+
+def require(condition, category):
+    if not condition:
+        raise FreshTargetError(category)
+
+
+class FreshTargetLifecycle:
+    """Trusted CI orchestrator with permanently consumed per-instance state."""
+
+    def __init__(self, adapter, command):
+        self._adapter = adapter
+        self._command = command
+        self._state_lock = Lock()
+        self._state = 'NEW'
+
+    @property
+    def state(self):
+        with self._state_lock:
+            return self._state
+
+    def _set_state(self, state):
+        with self._state_lock:
+            self._state = state
+
+    def run(self):
+        with self._state_lock:
+            require(self._state == 'NEW', 'LIFECYCLE_REPLAY')
+            self._state = 'CONSUMED'
+        locked = False
+        try:
+            hosted_guard()
+            locked = _PROCESS_LOCK.acquire(blocking=False)
+            require(locked, 'LIFECYCLE_BUSY')
+            match = self._allocate_and_bind()
+            self._set_state('BOUND_TERMINAL')
+            return match
+        except BaseException:
+            self._set_state('QUARANTINED')
+            raise
+        finally:
+            if locked:
+                _PROCESS_LOCK.release()
+
+    def _checkpoint(self, intent, expected, new_purpose=None):
+        purposes = tuple(expected)
+        if new_purpose is not None:
+            purposes += (new_purpose,)
+        snapshot = self._adapter.allocation_checkpoint(intent, purposes)
+        require(type(snapshot) is dict and set(snapshot) == set(purposes),
+                'LIFECYCLE_CHECKPOINT')
+        fingerprints = {p: validate_volume(intent, p, snapshot[p]) for p in purposes}
+        require(all(fingerprints[p] == fp for p, fp in expected.items()),
+                'LIFECYCLE_VOLUME_CHANGED')
+        return snapshot, fingerprints
+
+    def _allocate_and_bind(self):
+        adapter, command = self._adapter, self._command
+        engine = adapter.engine()
+        op, data_id, sock_id = (secrets.token_hex(16) for _ in range(3))
+        project = 'qb-fresh-' + op
+        intent = dict(version=1, action='fresh-local', operation_id=op, project=project,
+                      engine_id=engine, data_allocation_id=data_id, socket_allocation_id=sock_id,
+                      data_volume=project + '-pgdata', socket_volume=project + '-pgsocket')
+        validate_intent(intent)
+        # The process lock is held. Even a failed attempt consumes its minted ID.
+        key = (engine, op)
+        require(key not in _CONSUMED_OPERATIONS, 'LIFECYCLE_OPERATION_REPLAY')
+        _CONSUMED_OPERATIONS.add(key)
+        identity = dict(version=1, operation_id=op, project=project, engine_id=engine)
+        inventory = adapter.absence(intent)
+        require(type(inventory) is dict and set(inventory) == set(_FLAGS)
+                and all(inventory[k] is True for k in _FLAGS), 'LIFECYCLE_NOT_ABSENT')
+        # Resolve before mutation; this is identity consistency, not an allowlist.
+        image = command('image', 'inspect', '--format', '{{.Id}}', 'postgres:16')
+        require(type(image) is str and re.fullmatch('sha256:[0-9a-f]{64}', image),
+                'LIFECYCLE_IMAGE')
+        expected, receipts = {}, {}
+        self._set_state('ALLOCATING')
+        for purpose, suffix, allocation in (('data', 'pgdata', data_id),
+                                             ('socket', 'pgsocket', sock_id)):
+            self._checkpoint(intent, expected)
+            require(adapter.engine() == engine, 'LIFECYCLE_ENGINE')
+            name = intent[purpose + '_volume']
+            labels = {'project': project, 'operation': op, 'allocation': allocation,
+                      'purpose': suffix}
+            args = [arg for key, value in labels.items()
+                    for arg in ('--label', 'com.quizblast.fresh.' + key + '=' + value)]
+            require(command('volume', 'create', '--driver', 'local', *args, name) == name,
+                    'LIFECYCLE_RECEIPT')
+            receipts[purpose] = dict(success=True, operation_id=op, engine_id=engine,
+                                     name=name, allocation_id=allocation)
+            _, expected = self._checkpoint(intent, expected, purpose)
+
+        # Inspect again immediately before creating a stopped container. Do
+        # not adopt an existing container, conflict, or replaced volume.
+        self._set_state('BINDING')
+        volumes, _ = self._checkpoint(intent, expected)
+        allocated = dict(**identity, inventory=inventory, receipts=receipts, volumes=volumes)
+        validate_allocation(intent, allocated)
+        require(adapter.engine() == engine, 'LIFECYCLE_ENGINE')
+        cid = command(
+            'container', 'create', '--pull=never', '--name', project + '-postgres',
+            '--network', 'none', '--label', 'com.docker.compose.project=' + project,
+            '--label', 'com.docker.compose.service=postgres',
+            '--label', 'com.quizblast.fresh.operation=' + op,
+            '--mount', 'type=volume,source=' + intent['data_volume'] +
+            ',target=/var/lib/postgresql/data,volume-nocopy',
+            '--mount', 'type=volume,source=' + intent['socket_volume'] +
+            ',target=/var/run/postgresql,volume-nocopy', image)
+        bound = adapter.bound(intent, cid, image)
+        match = validate_bound(intent, allocated, bound)
+        require(match.container_id == cid, 'LIFECYCLE_BOUND')
+        repeat = adapter.bound(intent, cid, image)
+        require(validate_bound(intent, allocated, repeat) == match and repeat == bound,
+                'LIFECYCLE_SNAPSHOT_CHANGED')
+        wrong = 'sha256:' + ('1' * 64 if image != 'sha256:' + '1' * 64 else '2' * 64)
+        try:
+            adapter.bound(intent, cid, wrong)
+        except FreshTargetError as error:
+            require(str(error) == 'DOCKER_IMAGE', 'LIFECYCLE_WRONG_REJECTION')
+        else:
+            raise FreshTargetError('LIFECYCLE_WRONG_IMAGE_ACCEPTED')
+        return match

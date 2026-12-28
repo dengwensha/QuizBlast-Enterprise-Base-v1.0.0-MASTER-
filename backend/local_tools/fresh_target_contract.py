@@ -160,6 +160,13 @@ def _volume(value, intent, purpose):
                              tuple(sorted(labels.items())), _mountpoint(value['mountpoint']))
 
 
+def validate_volume(intent_value, purpose, observation):
+    """Match a single allocation fingerprint prior to allocating its peer."""
+    intent = validate_intent(intent_value)
+    _require(type(purpose) is str and purpose in ('data', 'socket'), 'VOLUME_PURPOSE')
+    return _volume(observation, intent, purpose)
+
+
 def _volumes(value, intent):
     _shape(value, 'data socket', 'VOLUMES_SHAPE')
     data = _volume(value['data'], intent, 'data')
