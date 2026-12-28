@@ -1,11 +1,11 @@
-name: AUTH Start Persistence Phase Timing
+name: AUTH Start Commit Boundary Timing
 
-# PRF-08C: split intermittent start persistence time on temporary CI checkouts.
-# Four AB/BA pairs; no product changes, extra flushes, privileges or SQL logging.
+# PRF-08D: split Session.commit into ORM flush and dialect DBAPI commit time.
+# Four AB/BA pairs; disposable probes only. No additional flush/commit or SQL logging.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-08C
+      - delivery/QB-AUTH-MP06-05-PRF-08D
 
 permissions:
   contents: read
@@ -108,6 +108,60 @@ jobs:
                   stamps.append(_prf_clock.perf_counter())
                   names = ('room-get', 'room-assign', 'players-load', 'players-assign', 'commit')
                   probe.update({name: (b-a)*1000 for name, a, b in zip(names, stamps, stamps[1:])})""")
+          # Attach only session-scoped flush listeners and a reversible driver wrapper.
+          replace_once("    session.commit()", "    prf_measured_commit(session, probe)")
+          replace_once("def persist_game_state(", """def prf_measured_commit(session, probe):
+              if probe is None:
+                  session.commit()
+                  return
+              from sqlalchemy import event
+              dialect = session.get_bind().dialect
+              original = dialect.do_commit
+              had_override = 'do_commit' in vars(dialect)
+              flush_start = None
+              flush_ms = 0.0
+              driver_ms = 0.0
+              driver_count = 0
+
+              def before_flush(*args):
+                  nonlocal flush_start
+                  assert flush_start is None
+                  flush_start = _prf_clock.perf_counter()
+
+              def after_flush(*args):
+                  nonlocal flush_start, flush_ms
+                  assert flush_start is not None
+                  flush_ms += (_prf_clock.perf_counter() - flush_start)*1000
+                  flush_start = None
+
+              def timed_driver_commit(*args, **kwargs):
+                  nonlocal driver_ms, driver_count
+                  if prf_start_probe.get() is not probe:
+                      return original(*args, **kwargs)
+                  start = _prf_clock.perf_counter()
+                  try:
+                      return original(*args, **kwargs)
+                  finally:
+                      driver_ms += (_prf_clock.perf_counter() - start)*1000
+                      driver_count += 1
+
+              event.listen(session, 'before_flush', before_flush)
+              event.listen(session, 'after_flush_postexec', after_flush)
+              dialect.do_commit = timed_driver_commit
+              try:
+                  session.commit()
+              finally:
+                  if had_override:
+                      dialect.do_commit = original
+                  else:
+                      del dialect.do_commit
+                  event.remove(session, 'after_flush_postexec', after_flush)
+                  event.remove(session, 'before_flush', before_flush)
+              assert flush_start is None and driver_count == 1, 'Incomplete commit probe'
+              probe['commit-flush'] = flush_ms
+              probe['commit-driver'] = driver_ms
+
+          def persist_game_state(""")
           for path, code in zip(recovery_paths, recovery_sources):
               _, begin, end = recovery_block(code)
               result = code[:begin] + block + code[end:]
@@ -179,12 +233,16 @@ jobs:
                                   phase = key[len("quiz-db-"):]
                                   require(sep and phase not in db_phases, "Invalid duplicate DB phase")
                                   db_phases[phase] = float(value)
-                      require(set(db_phases) == {"room-get","room-assign","players-load","players-assign","commit"},
-                              "Incomplete persistence phase metrics")
+                      require(set(db_phases) == {"room-get","room-assign","players-load","players-assign","commit","commit-flush","commit-driver"},
+                              "Incomplete persistence/commit phase metrics")
                       require(all(math.isfinite(v) and v >= 0 for v in db_phases.values()), "Invalid DB phase duration")
+                      commit_parts = {name: db_phases.pop("commit-"+name) for name in ("flush","driver")}
+                      require(sum(commit_parts.values()) <= db_phases["commit"] + 0.05, "Nested phases exceed commit duration")
                       require(sum(db_phases.values()) <= phases["persist"] + 0.05, "DB phases exceed persistence duration")
                       record["db_phases_ms"] = db_phases
                       record["persist_outside_db_phases_ms"] = round(phases["persist"]-sum(db_phases.values()),3)
+                      record["commit_parts_ms"] = commit_parts
+                      record["commit_outside_parts_ms"] = round(db_phases["commit"]-sum(commit_parts.values()),3)
                   http_operations.append(record)
           '''.strip("\n"))
           anchor='    print(json.dumps({"players": args.players, "questions": args.questions,'
@@ -414,7 +472,7 @@ jobs:
           assert len(operations)==1 and len(operations[0])==35
           rows=operations[0]
           starts=[r for r in rows if r["operation"]=="start_game"]
-          assert len(starts)==1 and len(starts[0]["phases_ms"])==6 and len(starts[0]["db_phases_ms"])==5
+          assert len(starts)==1 and len(starts[0]["phases_ms"])==6 and len(starts[0]["db_phases_ms"])==5 and len(starts[0]["commit_parts_ms"])==2
           assert all(math.isfinite(r[k]) for r in rows for k in ("ms","app_ms","residual_ms"))
           print("PRF_HTTP_OPERATIONS="+json.dumps({"pair":pair,"mode":mode,"variant":variant,"samples":rows}),flush=True)
           print("PRF_START_TIMING="+json.dumps({"pair":pair,"variant":variant,**starts[0]}),flush=True)
@@ -455,4 +513,4 @@ jobs:
             )
           done
           done
-          echo 'PRF-08C PASS: eight phase-instrumented workloads; persistence timing review pending.'
+          echo 'PRF-08D PASS: eight phase-instrumented workloads; commit boundary review pending.'
