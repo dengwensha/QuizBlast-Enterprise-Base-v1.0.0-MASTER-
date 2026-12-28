@@ -1,10 +1,11 @@
 """Negative controls for the read-only Docker evidence boundary."""
 from copy import deepcopy
 import unittest
+import subprocess
 from unittest.mock import patch
 
 from .docker_evidence import (DockerEvidence, decode_json, normalize_container,
-                              normalize_volume, _invoke)
+                              normalize_volume, _invoke, _CONTAINER_FORMAT)
 from .fresh_target_contract import FreshTargetError
 
 IMAGE = 'sha256:' + 'a' * 64
@@ -55,6 +56,31 @@ class DockerEvidenceTests(unittest.TestCase):
             with patch.dict('os.environ', {'DOCKER_HOST': 'tcp://foreign'}):
                 with self.assertRaisesRegex(FreshTargetError, '^DOCKER_HOSTED_ONLY$'):
                     DockerEvidence()
+
+    def test_optional_mount_spec_is_not_binding_evidence(self):
+        # Docker may omit HostConfig.Mounts from existing containers. The
+        # projection must not directly dereference the optional map key.
+        self.assertIn('{{json (index .HostConfig "Mounts")}}', _CONTAINER_FORMAT)
+        self.assertNotIn('{{json .HostConfig.Mounts}}', _CONTAINER_FORMAT)
+        c = container()
+        c['HostConfig.Mounts'] = None
+        with self.assertRaisesRegex(FreshTargetError, '^DOCKER_SHAPE$'):
+            normalize_container(c, IMAGE)
+        from .fresh_target_contract import Intent
+        i = Intent('a'*32, 'qb-fresh-'+'a'*32, 'engine', 'b'*32, 'c'*32, 'data', 'socket')
+        self.assertEqual(DockerEvidence._consumers({'container': [c]}, i),
+                         {'data': [CID], 'socket': [CID]})
+
+    def test_command_failure_is_specific_and_sanitized(self):
+        with patch('local_tools.docker_evidence.hosted_guard'):
+            with patch('subprocess.run', return_value=subprocess.CompletedProcess(
+                    [], 1, 'sensitive stdout', 'sensitive stderr')):
+                with self.assertRaisesRegex(FreshTargetError, '^DOCKER_CONTAINER_INSPECT_FAILED$'):
+                    _invoke(['container', 'inspect', CID])
+            with patch('subprocess.run', side_effect=subprocess.TimeoutExpired(
+                    ['sensitive command'], 30)):
+                with self.assertRaisesRegex(FreshTargetError, '^DOCKER_NETWORK_LIST_TIMEOUT$'):
+                    _invoke(['network', 'ls', '-q'])
 
     def test_normalization(self):
         v = dict(Name='data', Driver='local', Scope='local', CreatedAt='2026-12-28T12:00:00Z',

@@ -19,9 +19,23 @@ _CONTAINER_FIELDS = (
     'HostConfig.VolumesFrom', 'NetworkSettings.Ports', 'NetworkSettings.Networks',
     'Mounts',
 )
+# HostConfig.Mounts is omitted by Docker when no explicit mount specs exist.
+# Use map indexing for this optional field only, preserving strict lookup for
+# all other fields. An absent value becomes null, which cannot pass binding.
 _CONTAINER_FORMAT = '{' + ','.join(
-    json.dumps(field) + ':{{json .' + field + '}}' for field in _CONTAINER_FIELDS
+    json.dumps(field) + ':{{json ' +
+    ('(index .HostConfig "Mounts")' if field == 'HostConfig.Mounts' else '.' + field) +
+    '}}' for field in _CONTAINER_FIELDS
 ) + '}'
+_COMMAND_CATEGORIES = {
+    ('info', '--format'): 'DOCKER_INFO',
+    ('volume', 'ls'): 'DOCKER_VOLUME_LIST',
+    ('network', 'ls'): 'DOCKER_NETWORK_LIST',
+    ('container', 'ls'): 'DOCKER_CONTAINER_LIST',
+    ('volume', 'inspect'): 'DOCKER_VOLUME_INSPECT',
+    ('network', 'inspect'): 'DOCKER_NETWORK_INSPECT',
+    ('container', 'inspect'): 'DOCKER_CONTAINER_INSPECT',
+}
 
 
 def _check(condition, category):
@@ -56,18 +70,19 @@ def hosted_guard():
 
 def _invoke(args):
     hosted_guard()
-    _check(tuple(args[:2]) in {('info', '--format'), ('volume', 'ls'),
-           ('network', 'ls'), ('container', 'ls'), ('volume', 'inspect'),
-           ('network', 'inspect'), ('container', 'inspect')}, 'DOCKER_READ_ONLY')
+    category = _COMMAND_CATEGORIES.get(tuple(args[:2]))
+    _check(category is not None, 'DOCKER_READ_ONLY')
     try:
         result = subprocess.run(
             ['docker', '--host', _HOST, *args], capture_output=True,
             timeout=30, check=False, text=True, encoding='utf-8',
         )
-    except (OSError, subprocess.TimeoutExpired, UnicodeError):
-        raise FreshTargetError('DOCKER_COMMAND') from None
-    _check(result.returncode == 0 and len(result.stdout) <= 2_000_000,
-           'DOCKER_COMMAND')
+    except subprocess.TimeoutExpired:
+        raise FreshTargetError(category + '_TIMEOUT') from None
+    except (OSError, UnicodeError):
+        raise FreshTargetError(category + '_EXECUTION') from None
+    _check(result.returncode == 0, category + '_FAILED')
+    _check(len(result.stdout) <= 2_000_000, category + '_OUTPUT_LIMIT')
     return result.stdout
 
 
