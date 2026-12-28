@@ -1,6 +1,8 @@
 """Exercise the actual local provisioner on a dedicated networkless CI cluster."""
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic, sleep
 from unittest.mock import patch
 
 from sqlalchemy import create_engine, event, text
@@ -114,7 +116,59 @@ def run():
         require(marker_written == [True] and empty() and comment() == pending,
                 "Marker/DDL rollback incomplete")
         print("PASS: marker and DDL roll back together")
-        p.initialize([p.CONFIRM], env)
+        # BOOT-06: use the real transaction advisory lock. A separate
+        # fixture connection holds it so both installers must pass their
+        # pre-lock checks and queue before either can execute DDL.
+        lock_sql = text("SELECT pg_catalog.pg_advisory_xact_lock(62060503)")
+        waiting_sql = text("""
+            SELECT count(*) FROM pg_catalog.pg_locks
+            WHERE locktype='advisory' AND database=(
+                SELECT oid FROM pg_catalog.pg_database
+                WHERE datname=current_database())
+              AND classid=0 AND objid=62060503 AND objsubid=1
+              AND mode='ExclusiveLock' AND NOT granted
+        """)
+        with engine.begin() as gate:
+            gate.execute(lock_sql)
+            try:
+                p.initialize([p.CONFIRM], env)
+            except DBAPIError as error:
+                require(getattr(error.orig, "pgcode", None) == "55P03",
+                        "Wrong lock timeout SQLSTATE")
+            else:
+                raise AssertionError("Contended installation did not time out")
+            require(empty() and comment() == pending,
+                    "Lock timeout modified target")
+        print("PASS BOOT-06: real lock timeout 55P03; target unchanged")
+
+        def competing_install():
+            try:
+                p.initialize([p.CONFIRM], env)
+            except p.LocalProvisionError as error:
+                require(str(error) == "Local database already initialized",
+                        "Competing installer rejected for wrong reason")
+                return "rejected"
+            return "installed"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with engine.begin() as gate:
+                gate.execute(lock_sql)
+                attempts = [pool.submit(competing_install) for _ in range(2)]
+                deadline = monotonic() + 3.5
+                with engine.connect() as observer:
+                    while observer.execute(waiting_sql).scalar_one() != 2:
+                        require(not any(f.done() for f in attempts),
+                                "Installer finished before real contention")
+                        require(monotonic() < deadline,
+                                "Two queued installers not observed")
+                        sleep(0.025)
+                require(empty() and comment() == pending,
+                        "Queued installers modified target before lock")
+            # Gate transaction releases the lock before waiting for workers.
+            outcomes = sorted(f.result(timeout=45) for f in attempts)
+        require(outcomes == ["installed", "rejected"],
+                "Expected exactly one committed installer and one replay denial")
+        print("PASS BOOT-06: two queued installers; one commit, one rejection")
         require(comment() == p.INSTALLED_MARKER, "Marker was not consumed")
         result = validate(load_contract(), inspect_schema(engine))
         require(result.passed and result.matched == 297, "Schema mismatch")
