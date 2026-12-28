@@ -48,7 +48,7 @@ PRF-05 and PRF-07A showed higher candidate HTTP p95. PRF-07B did not reproduce t
 | 3 | Diagnostic | AB | 23.5 | 59.9 |
 | 4 | Original | BA | 26.5 | 58.7 |
 
-PRF-07C candidate maximum delivery p95 8.7 ms, reconnect p95 637.1 ms, mean CPU 4.51% of allocation, rolling CPU maximum 5.29%, peak RSS 121.49 MiB (11.87% of 1 GiB); reference maxima 8.6 ms, 634.1 ms, 4.46%, 5.22%, 122.19 MiB. These are per-run maxima, not aggregated quantiles.
+PRF-07C candidate maximum delivery p95 8.7 ms, reconnect p95 637.1 ms, mean CPU 4.51% of allocation, rolling CPU maximum 5.29%, peak RSS 121.57 MiB (11.87% of 1 GiB); reference maxima 8.6 ms, 634.1 ms, 4.46%, 5.22%, 122.20 MiB. These are per-run maxima, not aggregated quantiles.
 
 In the two diagnostic pairs the second-slowest HTTP sample in each candidate run was start_game: 52.659 and 59.947 ms, versus reference start_game 8.978 and 8.182 ms respectively. Login in all four cases was about 283 ms and was the slowest sample. With 35 successful control/setup HTTP samples per run, nearest-rank p95 is the second-slowest observation. Reference p95 came from next_question (27.893 and 23.524 ms). Therefore the observed candidate aggregate p95 elevation in the diagnostic crossover is localized to the start_game request, not login, nor a broad WebSocket/reconnect/CPU/RSS degradation. One start_game request per run is not a statistically robust endpoint percentile. Earlier uninstrumented runs do not establish the same endpoint attribution.
 

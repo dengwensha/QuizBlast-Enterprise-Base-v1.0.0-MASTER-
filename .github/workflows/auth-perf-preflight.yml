@@ -1,10 +1,11 @@
-name: AUTH Reconnect Harness Crossover
+name: AUTH Start Game Timing Boundary
 
-# PRF-07C: balanced crossover of original and diagnostic harness on one runner.
+# PRF-08A: paired client/application timing with existing opt-in telemetry.
+# No product source edits; diagnostic runs alone cannot establish root cause.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-07C
+      - delivery/QB-AUTH-MP06-05-PRF-08A
 
 permissions:
   contents: read
@@ -42,7 +43,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git -C reference rev-parse HEAD)" = "$BASE_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-          for p in backend/requirements.txt backend/Dockerfile docker-compose.yml tools/perf/quiz_load.py; do
+          for p in backend/requirements.txt backend/Dockerfile docker-compose.yml tools/perf/quiz_load.py backend/app/services/perf_telemetry.py; do
             cmp "reference/$p" "candidate/$p"
           done
           echo "PASS: immutable source and common dependency/harness inputs"
@@ -59,6 +60,7 @@ jobs:
               assert code.count(old)==1, "Unexpected immutable harness anchor"
               code=code.replace(old,new,1)
           replace_once("    http_ms = []", "    http_ms = []\n    http_operations = []")
+          replace_once("            result = json.load(response)\n", "            server_timings = response.headers.get_all('Server-Timing', [])\n            result = json.load(response)\n")
           replace_once("        http_ms.append((time.monotonic() - start) * 1000)", '''
                   elapsed = (time.monotonic() - start) * 1000
                   http_ms.append(elapsed)
@@ -75,7 +77,15 @@ jobs:
                           ("/reveal-leaderboard/","reveal_leaderboard"),("/end-game/","end_game")
                       ) if path.startswith(prefix)), None)
                       require(operation is not None, "Unknown diagnostic route")
-                  http_operations.append({"operation":operation,"ms":round(elapsed,3)})
+                  # Only the fixed application metric is retained, never raw headers.
+                  apps = [item.strip().split("=", 1)[1]
+                          for header in server_timings for item in header.split(",")
+                          if item.strip().startswith("quiz-app;dur=")]
+                  require(len(apps) == 1, "Missing or duplicate quiz-app timing")
+                  app_ms = float(apps[0])
+                  require(math.isfinite(app_ms) and app_ms >= 0, "Invalid application duration")
+                  http_operations.append({"operation":operation,"ms":round(elapsed,3),
+                      "app_ms":app_ms,"residual_ms":round(elapsed-app_ms,3)})
           '''.strip("\n"))
           anchor='    print(json.dumps({"players": args.players, "questions": args.questions,'
           replace_once(anchor,'    print(json.dumps({"http_operations": http_operations}))\n'+anchor)
@@ -84,7 +94,7 @@ jobs:
           print("PASS: sanitized diagnostic harness copy compiled")
           DIAG
 
-      - name: Crossover original and diagnostic harness with AB/BA order
+      - name: Compare client and application timing in AB/BA order
         shell: bash
         run: |
           set -euo pipefail
@@ -95,17 +105,13 @@ jobs:
           # candidate immutable schema provisioner initializes BOTH databases
           # before the legacy or restricted runtime is started.
           candidate="$GITHUB_WORKSPACE/candidate"
-          # Original AB, diagnostic BA, diagnostic AB, original BA.
-          # Each mode runs both orders, on the same runner and generator image.
-          for pair in 1 2 3 4; do
+          # Same opt-in telemetry for both variants; AB then BA with fresh DBs.
+          for pair in 1 2; do
             case "$pair" in
-              1) mode=original; order='reference candidate' ;;
+              1) mode=diagnostic; order='reference candidate' ;;
               2) mode=diagnostic; order='candidate reference' ;;
-              3) mode=diagnostic; order='reference candidate' ;;
-              4) mode=original; order='candidate reference' ;;
             esac
-            harness="$candidate/tools/perf/quiz_load.py"
-            if test "$mode" = diagnostic; then harness="$RUNNER_TEMP/qb-prf-diag.py"; fi
+            harness="$RUNNER_TEMP/qb-prf-diag.py"
           for variant in $order; do
             (
               set -euo pipefail
@@ -121,7 +127,7 @@ jobs:
                 echo "::add-mask::$value"
               done
               override="$RUNNER_TEMP/$project.yml"
-              printf '%s\n' 'services:' '  backend:' '    cpus: 2.0' > "$override"
+              printf '%s\n' 'services:' '  backend:' '    cpus: 2.0' '    environment:' '      QB_RCA03_TELEMETRY: "1"' > "$override"
               compose() {
                 docker compose --project-directory "$root" -p "$project" \
                   -f "$root/docker-compose.yml" -f "$override" "$@"
@@ -167,7 +173,7 @@ jobs:
                   -e QB_CI_RUNTIME_PASSWORD -e PYTHONPATH=/ci-source:/app \
                   -v "$candidate/backend:/ci-source:ro" \
                   backend python /ci-source/ci_tools/restricted_runtime.py setup
-                printf '%s\n' '    environment:' \
+                printf '%s\n' \
                   '      DATABASE_URL: postgresql://qb_ci_runtime:${QB_CI_RUNTIME_PASSWORD}@postgres:5432/quizblast' >> "$override"
               fi
               compose up -d --no-build --pull never backend
@@ -186,6 +192,7 @@ jobs:
               compose exec -T -e PRF_EXPECTED_ROLE="$expected" backend python -c '
           import os
           from sqlalchemy import create_engine,text
+          assert os.environ.get("QB_RCA03_TELEMETRY")=="1"
           e=create_engine(os.environ["DATABASE_URL"])
           with e.connect() as c:
               assert c.execute(text("SELECT current_user")).scalar_one()==os.environ["PRF_EXPECTED_ROLE"]
@@ -207,8 +214,7 @@ jobs:
 
           backend, image, generator, harness, variant, pair, mode = sys.argv[1:]
           pair = int(pair)
-          assert pair in (1,2,3,4) and mode in ('original','diagnostic')
-          assert mode == ('original' if pair in (1,4) else 'diagnostic')
+          assert pair in (1,2) and mode == 'diagnostic'
           def output(*args):
               return subprocess.check_output(args, text=True, timeout=10).strip()
 
@@ -305,11 +311,13 @@ jobs:
           m=result[0]
           operations=[m["http_operations"] for m in metrics if "http_operations" in m]
           assert m["http_sample_count"]==35
-          if mode=="diagnostic":
-              assert len(operations)==1 and len(operations[0])==35
-              print("PRF_HTTP_OPERATIONS="+json.dumps({"pair":pair,"mode":mode,"variant":variant,"samples":operations[0]}),flush=True)
-          else:
-              assert not operations, "Original harness must not emit diagnostic samples"
+          assert len(operations)==1 and len(operations[0])==35
+          rows=operations[0]
+          starts=[r for r in rows if r["operation"]=="start_game"]
+          assert len(starts)==1
+          assert all(math.isfinite(r[k]) for r in rows for k in ("ms","app_ms","residual_ms"))
+          print("PRF_HTTP_OPERATIONS="+json.dumps({"pair":pair,"mode":mode,"variant":variant,"samples":rows}),flush=True)
+          print("PRF_START_TIMING="+json.dumps({"pair":pair,"variant":variant,**starts[0]}),flush=True)
           print("PRF_REPEAT_METRICS="+json.dumps({"pair":pair,"mode":mode,"variant":variant,
               "http_p95_ms":m["http_p95_ms"],"http_sample_count":m["http_sample_count"],
               "delivery_p95_ms":m["question_delivery_p95_ms_estimate"],
@@ -347,4 +355,4 @@ jobs:
             )
           done
           done
-          echo 'PRF-07C PASS: four crossover pairs completed; causal review pending.'
+          echo 'PRF-08A PASS: four telemetry-enabled workloads; timing boundary review pending.'
