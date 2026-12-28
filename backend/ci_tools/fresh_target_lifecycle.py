@@ -4,8 +4,9 @@ Exclusive trusted runner assumption; process lock protects cooperating
 controllers only. No protection against another process or daemon admin.
 Only the explicit bootstrap mode starts the same verified PG container
 and runs constant read-only administrative probes. Explicit provisioning
-mode additionally creates the fixed database and restricted roles. No baseline
-DDL, cleanup, resume, or externally supplied intent/receipts. Interrupted resources remain quarantined on disposable runner.
+mode additionally creates the fixed database and restricted roles. Install
+mode runs the pinned baseline through a verified socket-only tool. No runtime
+enablement, cleanup by name, resume, or externally supplied intent/receipts. Interrupted resources remain quarantined on disposable runner.
 """
 import re
 import secrets
@@ -56,7 +57,10 @@ class FreshTargetLifecycle:
     def run_provision(self):
         return self._run(bootstrap=True, provision=True)
 
-    def _run(self, *, bootstrap, provision=False):
+    def run_install(self):
+        return self._run(bootstrap=True, provision=True, install=True)
+
+    def _run(self, *, bootstrap, provision=False, install=False):
         with self._state_lock:
             require(self._state == 'NEW', 'LIFECYCLE_REPLAY')
             self._state = 'CONSUMED'
@@ -66,8 +70,8 @@ class FreshTargetLifecycle:
             locked = _PROCESS_LOCK.acquire(blocking=False)
             require(locked, 'LIFECYCLE_BUSY')
             admin = AdminBootstrap() if bootstrap else None
-            match = self._allocate_and_bind(admin, provision=provision)
-            self._set_state('PROVISIONED_TERMINAL' if provision else
+            match = self._allocate_and_bind(admin, provision=provision, install=install)
+            self._set_state('INSTALLED_TERMINAL' if install else 'PROVISIONED_TERMINAL' if provision else
                             'BOOTSTRAP_TERMINAL' if bootstrap else 'BOUND_TERMINAL')
             return match
         except BaseException:
@@ -89,7 +93,7 @@ class FreshTargetLifecycle:
                 'LIFECYCLE_VOLUME_CHANGED')
         return snapshot, fingerprints
 
-    def _allocate_and_bind(self, admin=None, *, provision=False):
+    def _allocate_and_bind(self, admin=None, *, provision=False, install=False):
         adapter, command = self._adapter, self._command
         engine = adapter.engine()
         op, data_id, sock_id = (secrets.token_hex(16) for _ in range(3))
@@ -180,6 +184,13 @@ class FreshTargetLifecycle:
                 require(admin.verify(cid) == system_id, 'ROLE_SETUP_SERVER_CHANGED')
                 after = validate_running(intent, allocated, adapter.running(intent, cid, image))
                 require(after == live, 'ROLE_SETUP_TARGET_CHANGED')
+                if install:
+                    self._set_state('INSTALLING')
+                    admin.install_local(adapter, intent, allocated, live, image)
+                    require(admin.verify(cid) == system_id, 'BASELINE_SERVER_CHANGED')
+                    installed = validate_running(intent, allocated, adapter.running(intent, cid, image))
+                    require(installed == live, 'BASELINE_TARGET_CHANGED')
+                    return installed
                 return after
             return final
         return match

@@ -1,4 +1,4 @@
-"""Hosted-only PG16 bootstrap transport; no SQL mutation API.
+"""Hosted-only PG16 bootstrap transport; no arbitrary SQL mutation API.
 
 The disposable PG container receives its own generated admin password through
 Docker's environment transport, never a command argument value or log.
@@ -50,7 +50,7 @@ def _cid(value):
     return value
 
 
-def _run(args, secret_env=None, *, input_text=None):
+def _run(args, secret_env=None, *, input_text=None, timeout=35):
     hosted_guard()
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('PG', 'POSTGRES_', 'QB_FRESH_'))}
@@ -59,7 +59,7 @@ def _run(args, secret_env=None, *, input_text=None):
     try:
         result = subprocess.run(
             ['docker', '--host', 'unix:///var/run/docker.sock', *args],
-            capture_output=True, text=True, encoding='utf-8', timeout=35,
+            capture_output=True, text=True, encoding='utf-8', timeout=timeout,
             check=False, env=env, input=input_text)
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         raise FreshTargetError('BOOTSTRAP_TRANSPORT') from None
@@ -92,7 +92,15 @@ class AdminBootstrap:
         # The same fresh lifecycle revalidates the running binding before and
         # after this one-shot role/database operation.
         from ci_tools.fresh_role_setup import provision
-        provision(cid, self._password, system_id)
+        self._installer_secrets = provision(cid, self._password, system_id)
+
+    def install_local(self, adapter, intent, allocated, live, image):
+        from ci_tools.fresh_baseline_install import install
+        credentials = getattr(self, '_installer_secrets', None)
+        require(credentials is not None, 'BASELINE_CREDENTIALS')
+        self._installer_secrets = None
+        # Never return secrets, nor retain a reusable installation permit.
+        install(adapter, intent, allocated, live, image, credentials)
 
     def start(self, cid):
         result = _run(('container', 'start', _cid(cid)))

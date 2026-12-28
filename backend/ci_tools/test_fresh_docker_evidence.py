@@ -38,16 +38,17 @@ def main():
     print('FRESH_DOCKER_EVIDENCE: PASS (stopped container; no database startup)')
     print('FRESH_TARGET_LIFECYCLE: PASS (one-shot replay rejected)')
     bootstrap = FreshTargetLifecycle(DockerEvidence(), fixture_command)
-    bootstrap.run_provision()
-    require(bootstrap.state == 'PROVISIONED_TERMINAL', 'FIXTURE_NOT_BOOTSTRAPPED')
+    bootstrap.run_install()
+    require(bootstrap.state == 'INSTALLED_TERMINAL', 'FIXTURE_NOT_BOOTSTRAPPED')
     try:
-        bootstrap.run_provision()
+        bootstrap.run_install()
     except FreshTargetError as error:
         require(str(error) == 'LIFECYCLE_REPLAY', 'FIXTURE_WRONG_REJECTION')
     else:
         raise FreshTargetError('FIXTURE_BOOTSTRAP_REPLAY_ACCEPTED')
     print('FRESH_ADMIN_BOOTSTRAP: PASS (PG16 Unix socket, SCRAM, read-only admin)')
     print('FRESH_ROLE_SETUP: PASS (migrator owner, runtime NOLOGIN, target marked)')
+    print('FRESH_BASELINE_INSTALL: PASS (verified socket-only tool, 297/297, consumed marker)')
 
 
 

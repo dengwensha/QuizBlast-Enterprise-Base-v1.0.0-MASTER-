@@ -176,6 +176,73 @@ def normalize_container(raw, expected_image, *, running=False):
         raise FreshTargetError('DOCKER_SHAPE') from None
 
 
+def _verify_installer(raw, intent, image, source, socket):
+    """Fixed stopped tool: exact socket + read-only CI source, no other mounts."""
+    try:
+        c = _dict(raw)
+        _check(c['Image'] == image and type(image) is str
+               and re.fullmatch('sha256:[0-9a-f]{64}', image), 'DOCKER_INSTALLER_IMAGE')
+        _check(c['Name'] == '/' + intent.project + '-installer' and
+               _labels(c['Config.Labels']) == {
+                   'com.quizblast.fresh.operation': intent.operation_id,
+                   'com.quizblast.fresh.project': intent.project,
+                   'com.quizblast.fresh.purpose': 'installer'}, 'DOCKER_INSTALLER_LABELS')
+        state = _dict(c['State'])
+        _check(state['Status'] == 'created' and state['Running'] is False
+               and state['Restarting'] is False and state['Paused'] is False
+               and state['Dead'] is False and state['OOMKilled'] is False
+               and type(state['Pid']) is int and state['Pid'] == 0
+               and type(c['RestartCount']) is int and c['RestartCount'] == 0,
+               'DOCKER_INSTALLER_STATE')
+        ports, active = c['HostConfig.PortBindings'], c['NetworkSettings.Ports']
+        networks = c['NetworkSettings.Networks']
+        _check(c['HostConfig.NetworkMode'] == 'none' and
+               (networks is None or (type(networks) is dict and set(networks) <= {'none'}))
+               and (ports is None or ports == {}) and
+               (active is None or (type(active) is dict and all(v is None for v in active.values())))
+               and c['HostConfig.PublishAllPorts'] is False, 'DOCKER_INSTALLER_NETWORK')
+        _check(c['HostConfig.Privileged'] is False and c['HostConfig.Binds'] in (None, [])
+               and c['HostConfig.VolumesFrom'] in (None, []), 'DOCKER_INSTALLER_ATTACHMENTS')
+        mounts = _list(c['Mounts'])
+        _check(len(mounts) == 2, 'DOCKER_INSTALLER_MOUNTS')
+        by_dest = {_dict(m).get('Destination'): m for m in mounts}
+        _check(set(by_dest) == {'/var/run/postgresql', '/ci-source'}, 'DOCKER_INSTALLER_MOUNTS')
+        sock, bind = by_dest['/var/run/postgresql'], by_dest['/ci-source']
+        _check(sock.get('Type') == 'volume' and sock.get('Name') == intent.socket_volume
+               and sock.get('Driver') == 'local' and sock.get('Source') == socket['Mountpoint']
+               and sock.get('RW') is True, 'DOCKER_INSTALLER_SOCKET')
+        _check(bind.get('Type') == 'bind' and bind.get('Source') == source
+               and bind.get('RW') is False and not bind.get('Name'), 'DOCKER_INSTALLER_SOURCE')
+        requested = _list(c['HostConfig.Mounts'])
+        _check(len(requested) == 2 and all(type(m) is dict for m in requested),
+               'DOCKER_INSTALLER_MOUNTS')
+        specs = {m.get('Target'): m for m in requested}
+        _check(set(specs) == set(by_dest), 'DOCKER_INSTALLER_MOUNTS')
+        s, b = specs['/var/run/postgresql'], specs['/ci-source']
+        _check(s.get('Type') == 'volume' and s.get('Source') == intent.socket_volume
+               and s.get('ReadOnly', False) is False
+               and s.get('VolumeOptions') == {'NoCopy': True}
+               and b.get('Type') == 'bind' and b.get('Source') == source
+               and b.get('ReadOnly') is True, 'DOCKER_INSTALLER_MOUNTS')
+    except (KeyError, TypeError):
+        raise FreshTargetError('DOCKER_INSTALLER_SHAPE') from None
+
+
+def _verify_installer_policy(raw):
+    try:
+        c = _dict(raw)
+        _check(c['Config.Entrypoint'] == ['python']
+               and c['Config.Cmd'] == ['-m', 'ci_tools.fresh_baseline_worker']
+               and c['HostConfig.AutoRemove'] is True
+               and c['HostConfig.ReadonlyRootfs'] is True
+               and c['HostConfig.CapDrop'] in (['ALL'], ['all'])
+               and c['HostConfig.SecurityOpt'] in (
+                   ['no-new-privileges'], ['no-new-privileges:true']),
+               'DOCKER_INSTALLER_POLICY')
+    except KeyError:
+        raise FreshTargetError('DOCKER_INSTALLER_POLICY') from None
+
+
 class DockerEvidence:
     def __init__(self):
         hosted_guard()
@@ -287,13 +354,36 @@ class DockerEvidence:
     def running(self, intent_value, container_id, expected_image):
         return self._binding(intent_value, container_id, expected_image, running=True)
 
-    def _binding(self, intent_value, container_id, expected_image, *, running):
+    def installer_binding(self, intent_value, container_id, expected_image,
+                          installer_id, installer_image, source):
+        """Inspect stopped installer and PG live binding from one inventory."""
+        i = validate_intent(intent_value)
+        _id(installer_id)
+        _check(installer_id != container_id, 'DOCKER_INSTALLER_ID')
+        observed = self.inventory(intent_value)
+        tools = [c for c in observed['container'] if c['Id'] == installer_id]
+        sockets = [v for v in observed['volume'] if v['Name'] == i.socket_volume]
+        _check(len(tools) == 1 and len(sockets) == 1, 'DOCKER_INSTALLER_ID')
+        _verify_installer(tools[0], i, installer_image, source, sockets[0])
+        _verify_installer_policy(self._installer_policy(installer_id))
+        return self._binding(intent_value, container_id, expected_image, running=True,
+                             observed=observed, installer_id=installer_id)
+
+    def _installer_policy(self, installer_id):
+        fields = ('Config.Entrypoint', 'Config.Cmd', 'HostConfig.AutoRemove',
+                  'HostConfig.ReadonlyRootfs', 'HostConfig.CapDrop', 'HostConfig.SecurityOpt')
+        fmt = '{' + ','.join(json.dumps(f) + ':{{json .' + f + '}}' for f in fields) + '}'
+        return _dict(decode_json(_invoke(['container', 'inspect', '--format', fmt, _id(installer_id)])))
+
+    def _binding(self, intent_value, container_id, expected_image, *, running,
+                 observed=None, installer_id=None):
         i = validate_intent(intent_value)
         _id(container_id)
-        observed = self.inventory(intent_value)
+        if observed is None:
+            observed = self.inventory(intent_value)
         matches = [c for c in observed['container'] if c['Id'] == container_id]
         _check(len(matches) == 1, 'DOCKER_CONTAINER')
-        _check(not any(c['Id'] != container_id and self._owned(c, i, True)
+        _check(not any(c['Id'] not in (container_id, installer_id) and self._owned(c, i, True)
                        for c in observed['container'])
                and not any(self._owned(n, i) for n in observed['network'])
                and not any(self._owned(v, i) and v['Name'] not in (i.data_volume, i.socket_volume)

@@ -6,6 +6,7 @@ target via the enclosing lifecycle. No cleanup, retry, or adoption.
 """
 import re
 import secrets
+from dataclasses import dataclass
 
 from ci_tools.fresh_admin_bootstrap import _cid, _run, require
 from local_tools.docker_evidence import hosted_guard
@@ -167,8 +168,14 @@ def _psql(cid, role, database, sql, env):
     return _run(tuple(args), env, input_text=sql)
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _InstallerSecrets:
+    migrator: str
+    nonce: str
+
+
 def provision(cid, admin_password, system_id):
-    """Within the same trusted controller; returns no password or write permit."""
+    """Within the same trusted controller; private installer credentials only."""
     hosted_guard()
     _cid(cid)
     require(type(admin_password) is str and re.fullmatch('[0-9a-f]{64}', admin_password)
@@ -197,3 +204,4 @@ def provision(cid, admin_password, system_id):
                    {'PGPASSWORD': runtime})
     require(denied.returncode != 0 and not denied.stdout.strip()
             and 'is not permitted to log in' in denied.stderr, 'ROLE_SETUP_RUNTIME')
+    return _InstallerSecrets(migrator, nonce)

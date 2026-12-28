@@ -1,0 +1,172 @@
+"""Fault injection of installer attachment, command scope and lifecycle replay."""
+from copy import deepcopy
+from subprocess import CompletedProcess
+from unittest.mock import patch
+import unittest
+
+from ci_tools import fresh_baseline_install as worker
+from ci_tools.fresh_role_setup import _InstallerSecrets
+from ci_tools.fresh_target_lifecycle import FreshTargetLifecycle
+from ci_tools.test_fresh_role_setup import ProvisionAdmin
+from ci_tools.test_fresh_target_lifecycle import FixtureEngine
+from local_tools.fresh_target_contract import FreshTargetError
+from local_tools.test_docker_evidence import container, CID
+
+TOOL = 'd'*64
+IMAGE = 'sha256:'+'e'*64
+SOURCE = '/hosted/workspace/backend'
+CREDS = _InstallerSecrets('5'*64, '6'*64)
+SUCCESS = ('PASS: local baseline provisioned; strict schema equivalence 297/297\n'
+           'FRESH_BASELINE_WORKER: PASS\n')
+
+
+def result(code=0, stdout=''):
+    return CompletedProcess([], code, stdout, '')
+
+
+class ToolEngine(FixtureEngine):
+    def __init__(self, fault=None):
+        super().__init__()
+        self.tool_fault = fault
+        self.tool_calls = []
+
+    def _installer_policy(self, installer_id):
+        self.assert_tool(installer_id)
+        return {
+            'Config.Entrypoint': ['python'], 'Config.Cmd': ['-m', 'ci_tools.fresh_baseline_worker'],
+            'HostConfig.AutoRemove': self.tool_fault != 'auto_remove',
+            'HostConfig.ReadonlyRootfs': True, 'HostConfig.CapDrop': ['ALL'],
+            'HostConfig.SecurityOpt': ['no-new-privileges']}
+
+    @staticmethod
+    def assert_tool(installer_id):
+        if installer_id != TOOL:
+            raise AssertionError('wrong installer ID')
+
+    def tool_transport(self, args, env=None, **kwargs):
+        self.tool_calls.append((args, env))
+        if args[:2] == ('container', 'create'):
+            project, op, socket = (self.intent['project'], self.intent['operation_id'],
+                                   self.intent['socket_volume'])
+            c = container()
+            c['Id'], c['Image'], c['Name'] = TOOL, IMAGE, '/'+project+'-installer'
+            c['Config.Labels'] = {'com.quizblast.fresh.operation': op,
+                                  'com.quizblast.fresh.project': project,
+                                  'com.quizblast.fresh.purpose': 'installer'}
+            c['Mounts'] = [
+                dict(Type='bind', Source=SOURCE, Destination='/ci-source', RW=False),
+                dict(Type='volume', Name=socket, Driver='local',
+                     Source='/volumes/'+socket+'/_data', Destination='/var/run/postgresql', RW=True)]
+            c['HostConfig.Mounts'] = [
+                dict(Type='bind', Source=SOURCE, Target='/ci-source', ReadOnly=True),
+                dict(Type='volume', Source=socket, Target='/var/run/postgresql',
+                     VolumeOptions={'NoCopy': True})]
+            if self.tool_fault == 'source_rw':
+                c['Mounts'][0]['RW'] = True
+            elif self.tool_fault == 'data':
+                c['Mounts'][1]['Name'] = self.intent['data_volume']
+            elif self.tool_fault == 'network':
+                c['HostConfig.NetworkMode'] = 'bridge'
+            self.data['container'].append(c)
+            if self.tool_fault == 'third':
+                extra = deepcopy(c)
+                extra['Id'], extra['Name'], extra['Config.Labels'] = 'f'*64, '/foreign', {}
+                self.data['container'].append(extra)
+            return result(stdout=TOOL+'\n')
+        if args == ('container', 'start', '--attach', TOOL):
+            if self.tool_fault != 'leftover':
+                self.data['container'] = [c for c in self.data['container'] if c['Id'] != TOOL]
+            return result(1, '') if self.tool_fault == 'execution' else result(stdout=SUCCESS)
+        raise AssertionError('unexpected tool command')
+
+
+class InstallAdmin(ProvisionAdmin):
+    def install_local(self, adapter, intent, allocated, live, image):
+        self.calls.append('install')
+        worker.install(adapter, intent, allocated, live, image, CREDS)
+
+
+class ToolImageTests(unittest.TestCase):
+    def test_existing_compose_name_fallback_resolves_immutable_id(self):
+        with patch.object(worker, '_run', side_effect=[
+                result(stdout=''), result(stdout='postgres:16\nquizblast-backend\n'),
+                result(stdout=IMAGE+'\n')]) as run:
+            self.assertEqual(worker._tool_image(), IMAGE)
+            self.assertEqual(run.call_args.args[0],
+                             ('image','inspect','--format','{{.Id}}','quizblast-backend'))
+
+    def test_ambiguous_compose_name_fails_before_image_access(self):
+        with patch.object(worker, '_run', side_effect=[
+                result(stdout=''), result(stdout='first-backend\nsecond-backend\n')]) as run:
+            with self.assertRaisesRegex(FreshTargetError, '^BASELINE_TOOL_IMAGE$'):
+                worker._tool_image()
+            self.assertEqual(run.call_count, 2)
+
+
+class BaselineInstallTests(unittest.TestCase):
+    def setUp(self):
+        for target, value in [('ci_tools.fresh_target_lifecycle.hosted_guard', None),
+                              ('ci_tools.fresh_baseline_install.hosted_guard', None),
+                              ('ci_tools.fresh_target_lifecycle._CONSUMED_OPERATIONS', set()),
+                              ('ci_tools.fresh_baseline_install._tool_image', IMAGE),
+                              ('ci_tools.fresh_baseline_install._source', SOURCE)]:
+            p = patch(target) if value is None else (patch(target, return_value=value)
+                     if isinstance(value, str) else patch(target, value))
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_verified_installer_then_remove_and_replay(self):
+        f = ToolEngine()
+        admin = InstallAdmin(f)
+        life = FreshTargetLifecycle(f, f.command)
+        with patch('ci_tools.fresh_target_lifecycle.AdminBootstrap', return_value=admin), \
+                patch.object(worker, '_run', side_effect=f.tool_transport):
+            self.assertEqual(life.run_install().container_id, CID)
+            self.assertEqual(life.state, 'INSTALLED_TERMINAL')
+            with self.assertRaisesRegex(FreshTargetError, '^LIFECYCLE_REPLAY$'):
+                life.run_install()
+        self.assertEqual(admin.calls, ['create', 'start', 'verify', 'provision', 'verify',
+                                       'install', 'verify'])
+        self.assertEqual(len(f.tool_calls), 2)
+        args, env = f.tool_calls[0]
+        self.assertEqual(env, {'QB_LOCAL_MARKER': CREDS.nonce,
+                               'QB_LOCAL_MIGRATOR_PASSWORD': CREDS.migrator})
+        self.assertNotIn(CREDS.nonce, ' '.join(args))
+        self.assertNotIn(CREDS.migrator, ' '.join(args))
+        self.assertNotIn(self.intent_data(f), ' '.join(args))
+        self.assertEqual(f.tool_calls[1], (('container', 'start', '--attach', TOOL), None))
+
+    @staticmethod
+    def intent_data(f):
+        return f.intent['data_volume']
+
+    def test_bad_attachment_or_policy_never_starts(self):
+        for fault, reason in [('source_rw', 'DOCKER_INSTALLER_SOURCE'),
+                              ('data', 'DOCKER_INSTALLER_SOCKET'),
+                              ('network', 'DOCKER_INSTALLER_NETWORK'),
+                              ('third', 'UNEXPECTED_CONSUMER'),
+                              ('auto_remove', 'DOCKER_INSTALLER_POLICY')]:
+            with self.subTest(fault=fault):
+                f = ToolEngine(fault)
+                life = FreshTargetLifecycle(f, f.command)
+                with patch('ci_tools.fresh_target_lifecycle.AdminBootstrap', return_value=InstallAdmin(f)), \
+                        patch.object(worker, '_run', side_effect=f.tool_transport):
+                    with self.assertRaisesRegex(FreshTargetError, '^'+reason+'$'):
+                        life.run_install()
+                self.assertEqual(life.state, 'QUARANTINED')
+                self.assertEqual(len(f.tool_calls), 1)
+
+    def test_failed_tool_or_leftover_quarantines_no_retry(self):
+        for fault, reason in [('execution', 'BASELINE_TOOL_FAILED'),
+                              ('leftover', 'DOCKER_BOUND_CONFLICT')]:
+            with self.subTest(fault=fault):
+                f = ToolEngine(fault)
+                life = FreshTargetLifecycle(f, f.command)
+                with patch('ci_tools.fresh_target_lifecycle.AdminBootstrap', return_value=InstallAdmin(f)), \
+                        patch.object(worker, '_run', side_effect=f.tool_transport):
+                    with self.assertRaisesRegex(FreshTargetError, '^'+reason+'$'):
+                        life.run_install()
+                    with self.assertRaisesRegex(FreshTargetError, '^LIFECYCLE_REPLAY$'):
+                        life.run_install()
+                self.assertEqual(life.state, 'QUARANTINED')
+                self.assertEqual(len(f.tool_calls), 2)

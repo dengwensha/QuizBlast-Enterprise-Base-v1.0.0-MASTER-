@@ -220,7 +220,15 @@ def validate_running(intent_value, allocation_observation, running_observation):
     return _validate_container_binding(intent_value, allocation_observation, running_observation, True)
 
 
-def _validate_container_binding(intent_value, allocation_observation, bound_observation, running):
+def validate_running_with_installer(intent_value, allocation_observation, running_observation, installer_id):
+    """Live PG binding with exactly one additional, independently verified socket consumer."""
+    _token(installer_id, 64, 'INSTALLER_ID')
+    return _validate_container_binding(intent_value, allocation_observation, running_observation,
+                                       True, installer_id)
+
+
+def _validate_container_binding(intent_value, allocation_observation, bound_observation,
+                                running, installer_id=None):
     allocation = validate_allocation(intent_value, allocation_observation)
     intent = allocation.intent
     _shape(bound_observation, 'version operation_id project engine_id volumes container consumers',
@@ -263,8 +271,13 @@ def _validate_container_binding(intent_value, allocation_observation, bound_obse
     _shape(consumers, 'data socket', 'CONSUMERS_SHAPE')
     for purpose in ('data', 'socket'):
         ids = consumers[purpose]
-        _require(type(ids) is list and len(ids) == 1 and type(ids[0]) is str
-                 and ids[0] == cid, 'UNEXPECTED_CONSUMER')
+        expected_ids = [cid]
+        if purpose == 'socket' and installer_id is not None:
+            _require(installer_id != cid, 'INSTALLER_ID')
+            expected_ids.append(installer_id)
+        _require(type(ids) is list and len(ids) == len(expected_ids)
+                 and all(type(value) is str for value in ids)
+                 and set(ids) == set(expected_ids), 'UNEXPECTED_CONSUMER')
     if running:
         pid = container['pid']
         _require(type(pid) is int and pid > 0, 'CONTAINER_PID')
