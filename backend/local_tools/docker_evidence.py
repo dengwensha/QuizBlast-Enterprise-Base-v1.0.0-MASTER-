@@ -126,7 +126,7 @@ def normalize_volume(raw):
         raise FreshTargetError('DOCKER_SHAPE') from None
 
 
-def normalize_container(raw, expected_image):
+def normalize_container(raw, expected_image, *, running=False):
     try:
         c = _dict(raw)
         _check(c['Image'] == expected_image and type(expected_image) is str
@@ -153,7 +153,8 @@ def normalize_container(raw, expected_image):
             'DOCKER_ATTACHMENTS')
         state = _dict(c['State'])
         _check(state['Paused'] is False and state['Dead'] is False
-               and state['OOMKilled'] is False and state['Pid'] == 0,
+               and state['OOMKilled'] is False and type(state['Pid']) is int
+               and (state['Pid'] > 0 if running else state['Pid'] == 0),
                'DOCKER_STATE')
         mounts = [dict(type=m['Type'], name=m['Name'], driver=m['Driver'],
                        source=m['Source'], destination=m['Destination'], rw=m['RW'])
@@ -164,10 +165,13 @@ def normalize_container(raw, expected_image):
                       if type(m['name']) is str and type(m['destination']) is str)
                and len(mounts) == 2 and all(type(m['name']) is str and
                    type(m['destination']) is str for m in mounts), 'DOCKER_ATTACHMENTS')
-        return dict(id=_id(c['Id']), labels=_labels(c['Config.Labels']),
+        result = dict(id=_id(c['Id']), labels=_labels(c['Config.Labels']),
                     status=state['Status'], running=state['Running'],
                     restarting=state['Restarting'], restart_count=c['RestartCount'],
                     network_mode=c['HostConfig.NetworkMode'], published_ports=[], mounts=mounts)
+        if running:
+            result.update(pid=state['Pid'], started_at=state['StartedAt'])
+        return result
     except KeyError:
         raise FreshTargetError('DOCKER_SHAPE') from None
 
@@ -278,6 +282,12 @@ class DockerEvidence:
         return result
 
     def bound(self, intent_value, container_id, expected_image):
+        return self._binding(intent_value, container_id, expected_image, running=False)
+
+    def running(self, intent_value, container_id, expected_image):
+        return self._binding(intent_value, container_id, expected_image, running=True)
+
+    def _binding(self, intent_value, container_id, expected_image, *, running):
         i = validate_intent(intent_value)
         _id(container_id)
         observed = self.inventory(intent_value)
@@ -294,5 +304,5 @@ class DockerEvidence:
         return dict(version=1, operation_id=i.operation_id, project=i.project,
                     engine_id=i.engine_id,
                     volumes={p: normalize_volume(v[0]) for p, v in volumes.items()},
-                    container=normalize_container(matches[0], expected_image),
+                    container=normalize_container(matches[0], expected_image, running=running),
                     consumers=self._consumers(observed, i))

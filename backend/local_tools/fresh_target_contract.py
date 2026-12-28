@@ -107,6 +107,14 @@ class BoundMatch:
     container_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class RunningMatch:
+    allocation: AllocationMatch
+    container_id: str
+    pid: int
+    started_at: str
+
+
 def validate_intent(value):
     _shape(value, 'version action operation_id project engine_id data_allocation_id '
            'socket_allocation_id data_volume socket_volume', 'INTENT_SHAPE')
@@ -204,6 +212,15 @@ def validate_bound(intent_value, allocation_observation, bound_observation):
     S02 must separately prove actual image, network and controller provenance;
     this helper is not a general Compose runtime validator.
     """
+    return _validate_container_binding(intent_value, allocation_observation, bound_observation, False)
+
+
+def validate_running(intent_value, allocation_observation, running_observation):
+    """Separate live identity proof; does not grant SQL mutation authority."""
+    return _validate_container_binding(intent_value, allocation_observation, running_observation, True)
+
+
+def _validate_container_binding(intent_value, allocation_observation, bound_observation, running):
     allocation = validate_allocation(intent_value, allocation_observation)
     intent = allocation.intent
     _shape(bound_observation, 'version operation_id project engine_id volumes container consumers',
@@ -213,7 +230,7 @@ def validate_bound(intent_value, allocation_observation, bound_observation):
     _require((data, socket) == (allocation.data, allocation.socket), 'VOLUME_CHANGED')
     container = bound_observation['container']
     _shape(container, 'id labels status running restarting restart_count network_mode '
-           'published_ports mounts', 'CONTAINER_SHAPE')
+           'published_ports mounts' + (' pid started_at' if running else ''), 'CONTAINER_SHAPE')
     cid = _token(container['id'], 64, 'CONTAINER_ID')
     labels = {'com.docker.compose.project': intent.project,
               'com.docker.compose.service': 'postgres',
@@ -221,8 +238,8 @@ def validate_bound(intent_value, allocation_observation, bound_observation):
     _shape(container['labels'], ' '.join(labels), 'CONTAINER_LABELS')
     for key, expected in labels.items():
         _literal(container['labels'][key], expected, 'CONTAINER_LABELS')
-    _literal(container['status'], 'created', 'CONTAINER_STATE')
-    _literal(container['running'], False, 'CONTAINER_STATE')
+    _literal(container['status'], 'running' if running else 'created', 'CONTAINER_STATE')
+    _literal(container['running'], running, 'CONTAINER_STATE')
     _literal(container['restarting'], False, 'CONTAINER_STATE')
     _literal(container['restart_count'], 0, 'CONTAINER_STATE')
     _literal(container['network_mode'], 'none', 'CONTAINER_NETWORK')
@@ -248,4 +265,12 @@ def validate_bound(intent_value, allocation_observation, bound_observation):
         ids = consumers[purpose]
         _require(type(ids) is list and len(ids) == 1 and type(ids[0]) is str
                  and ids[0] == cid, 'UNEXPECTED_CONSUMER')
+    if running:
+        pid = container['pid']
+        _require(type(pid) is int and pid > 0, 'CONTAINER_PID')
+        try:
+            started_at = _timestamp(container['started_at'])
+        except FreshTargetError:
+            raise FreshTargetError('CONTAINER_START') from None
+        return RunningMatch(allocation, cid, pid, started_at)
     return BoundMatch(allocation, cid)

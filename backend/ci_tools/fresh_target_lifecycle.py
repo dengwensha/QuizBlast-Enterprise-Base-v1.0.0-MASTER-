@@ -2,16 +2,19 @@
 
 Exclusive trusted runner assumption; process lock protects cooperating
 controllers only. No protection against another process or daemon admin.
-Never starts a container, writes SQL, cleans up, resumes, or accepts external
-intent/receipts. Interrupted resources remain quarantined on disposable runner.
+Only the explicit bootstrap mode starts the same verified PG container
+and runs constant read-only administrative probes. No SQL mutation, cleanup,
+resume, or externally supplied intent/receipts. Interrupted resources remain quarantined on disposable runner.
 """
 import re
 import secrets
 from threading import Lock
 
 from local_tools.docker_evidence import hosted_guard
+from ci_tools.fresh_admin_bootstrap import AdminBootstrap
 from local_tools.fresh_target_contract import (
     FreshTargetError, validate_allocation, validate_bound, validate_intent, validate_volume,
+    validate_running,
 )
 
 _PROCESS_LOCK = Lock()
@@ -44,6 +47,12 @@ class FreshTargetLifecycle:
             self._state = state
 
     def run(self):
+        return self._run(bootstrap=False)
+
+    def run_bootstrap(self):
+        return self._run(bootstrap=True)
+
+    def _run(self, *, bootstrap):
         with self._state_lock:
             require(self._state == 'NEW', 'LIFECYCLE_REPLAY')
             self._state = 'CONSUMED'
@@ -52,8 +61,9 @@ class FreshTargetLifecycle:
             hosted_guard()
             locked = _PROCESS_LOCK.acquire(blocking=False)
             require(locked, 'LIFECYCLE_BUSY')
-            match = self._allocate_and_bind()
-            self._set_state('BOUND_TERMINAL')
+            admin = AdminBootstrap() if bootstrap else None
+            match = self._allocate_and_bind(admin)
+            self._set_state('BOOTSTRAP_TERMINAL' if bootstrap else 'BOUND_TERMINAL')
             return match
         except BaseException:
             self._set_state('QUARANTINED')
@@ -74,7 +84,7 @@ class FreshTargetLifecycle:
                 'LIFECYCLE_VOLUME_CHANGED')
         return snapshot, fingerprints
 
-    def _allocate_and_bind(self):
+    def _allocate_and_bind(self, admin=None):
         adapter, command = self._adapter, self._command
         engine = adapter.engine()
         op, data_id, sock_id = (secrets.token_hex(16) for _ in range(3))
@@ -119,7 +129,7 @@ class FreshTargetLifecycle:
         allocated = dict(**identity, inventory=inventory, receipts=receipts, volumes=volumes)
         validate_allocation(intent, allocated)
         require(adapter.engine() == engine, 'LIFECYCLE_ENGINE')
-        cid = command(
+        create_args = (
             'container', 'create', '--pull=never', '--name', project + '-postgres',
             '--network', 'none', '--label', 'com.docker.compose.project=' + project,
             '--label', 'com.docker.compose.service=postgres',
@@ -128,6 +138,7 @@ class FreshTargetLifecycle:
             ',target=/var/lib/postgresql/data,volume-nocopy',
             '--mount', 'type=volume,source=' + intent['socket_volume'] +
             ',target=/var/run/postgresql,volume-nocopy', image)
+        cid = command(*create_args) if admin is None else admin.create(create_args)
         bound = adapter.bound(intent, cid, image)
         match = validate_bound(intent, allocated, bound)
         require(match.container_id == cid, 'LIFECYCLE_BOUND')
@@ -141,4 +152,18 @@ class FreshTargetLifecycle:
             require(str(error) == 'DOCKER_IMAGE', 'LIFECYCLE_WRONG_REJECTION')
         else:
             raise FreshTargetError('LIFECYCLE_WRONG_IMAGE_ACCEPTED')
+        if admin is not None:
+            self._set_state('BOOTSTRAPPING')
+            latest = adapter.bound(intent, cid, image)
+            require(validate_bound(intent, allocated, latest) == match and latest == bound,
+                    'BOOTSTRAP_PRESTART_CHANGED')
+            require(adapter.engine() == engine, 'BOOTSTRAP_ENGINE')
+            admin.start(cid)
+            live = validate_running(intent, allocated, adapter.running(intent, cid, image))
+            require(live.allocation == match.allocation and live.container_id == cid,
+                    'BOOTSTRAP_TARGET_CHANGED')
+            admin.verify(cid)
+            final = validate_running(intent, allocated, adapter.running(intent, cid, image))
+            require(final == live, 'BOOTSTRAP_TARGET_CHANGED')
+            return final
         return match
