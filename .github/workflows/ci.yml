@@ -237,7 +237,11 @@ jobs:
           docker compose run --rm --no-deps -T \
             -e PYTHONPATH=/ci-source:/app \
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
-            backend python -m unittest local_tools.test_provision_database local_tools.test_fresh_target_contract -v
+            backend python -m unittest local_tools.test_provision_database local_tools.test_fresh_target_contract local_tools.test_docker_evidence -v
+
+      - name: Verify fresh Docker evidence before PostgreSQL startup
+        shell: bash
+        run: PYTHONPATH=backend python -m ci_tools.test_fresh_docker_evidence
 
       - name: Verify fresh local installation over isolated Unix socket
         shell: bash
