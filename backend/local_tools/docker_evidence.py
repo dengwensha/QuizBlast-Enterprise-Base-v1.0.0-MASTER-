@@ -35,6 +35,7 @@ _COMMAND_CATEGORIES = {
     ('volume', 'inspect'): 'DOCKER_VOLUME_INSPECT',
     ('network', 'inspect'): 'DOCKER_NETWORK_INSPECT',
     ('container', 'inspect'): 'DOCKER_CONTAINER_INSPECT',
+    ('image', 'inspect'): 'DOCKER_IMAGE_INSPECT',
 }
 
 
@@ -176,17 +177,23 @@ def normalize_container(raw, expected_image, *, running=False):
         raise FreshTargetError('DOCKER_SHAPE') from None
 
 
-def _verify_installer(raw, intent, image, source, socket):
+def _verify_installer(raw, intent, image, source, socket, image_labels):
     """Fixed stopped tool: exact socket + read-only CI source, no other mounts."""
     try:
         c = _dict(raw)
         _check(c['Image'] == image and type(image) is str
                and re.fullmatch('sha256:[0-9a-f]{64}', image), 'DOCKER_INSTALLER_IMAGE')
-        _check(c['Name'] == '/' + intent.project + '-installer' and
-               _labels(c['Config.Labels']) == {
-                   'com.quizblast.fresh.operation': intent.operation_id,
-                   'com.quizblast.fresh.project': intent.project,
-                   'com.quizblast.fresh.purpose': 'installer'}, 'DOCKER_INSTALLER_LABELS')
+        _check(c['Name'] == '/' + intent.project + '-installer', 'DOCKER_INSTALLER_NAME')
+        # Docker inherits labels from the immutable image. Require exactly
+        # those inspected labels plus the controlled per-operation labels.
+        expected_labels = dict(image_labels)
+        _check(not any(k.startswith(_PREFIX) for k in expected_labels),
+               'DOCKER_INSTALLER_IMAGE_LABELS')
+        expected_labels.update({
+            'com.quizblast.fresh.operation': intent.operation_id,
+            'com.quizblast.fresh.project': intent.project,
+            'com.quizblast.fresh.purpose': 'installer'})
+        _check(_labels(c['Config.Labels']) == expected_labels, 'DOCKER_INSTALLER_LABELS')
         state = _dict(c['State'])
         _check(state['Status'] == 'created' and state['Running'] is False
                and state['Restarting'] is False and state['Paused'] is False
@@ -354,8 +361,21 @@ class DockerEvidence:
     def running(self, intent_value, container_id, expected_image):
         return self._binding(intent_value, container_id, expected_image, running=True)
 
+    def _installer_image_metadata(self, image):
+        fmt = '{"Id":{{json .Id}},"Labels":{{json (index .Config "Labels")}}}'
+        return _dict(decode_json(_invoke(['image', 'inspect', '--format', fmt, image])))
+
+    def installer_image_labels(self, image):
+        _check(type(image) is str and re.fullmatch('sha256:[0-9a-f]{64}', image),
+               'DOCKER_INSTALLER_IMAGE')
+        raw = self._installer_image_metadata(image)
+        _check(raw.get('Id') == image and 'Labels' in raw, 'DOCKER_INSTALLER_IMAGE')
+        labels = _labels(raw['Labels'])
+        _check(not any(k.startswith(_PREFIX) for k in labels), 'DOCKER_INSTALLER_IMAGE_LABELS')
+        return tuple(sorted(labels.items()))
+
     def installer_binding(self, intent_value, container_id, expected_image,
-                          installer_id, installer_image, source):
+                          installer_id, installer_image, source, image_labels):
         """Inspect stopped installer and PG live binding from one inventory."""
         i = validate_intent(intent_value)
         _id(installer_id)
@@ -364,7 +384,9 @@ class DockerEvidence:
         tools = [c for c in observed['container'] if c['Id'] == installer_id]
         sockets = [v for v in observed['volume'] if v['Name'] == i.socket_volume]
         _check(len(tools) == 1 and len(sockets) == 1, 'DOCKER_INSTALLER_ID')
-        _verify_installer(tools[0], i, installer_image, source, sockets[0])
+        _check(self.installer_image_labels(installer_image) == image_labels,
+               'DOCKER_INSTALLER_IMAGE_LABELS_CHANGED')
+        _verify_installer(tools[0], i, installer_image, source, sockets[0], image_labels)
         _verify_installer_policy(self._installer_policy(installer_id))
         return self._binding(intent_value, container_id, expected_image, running=True,
                              observed=observed, installer_id=installer_id)

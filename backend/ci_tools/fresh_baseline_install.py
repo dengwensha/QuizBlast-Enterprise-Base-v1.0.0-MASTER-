@@ -55,6 +55,7 @@ def _source():
 def install(adapter, intent, allocated, live, pg_image, credentials):
     hosted_guard()
     image, source = _tool_image(), _source()
+    image_labels = adapter.installer_image_labels(image)
     cid = live.container_id
     require(validate_running(intent, allocated, adapter.running(intent, cid, pg_image)) == live,
             'BASELINE_TARGET_CHANGED')
@@ -78,7 +79,8 @@ def install(adapter, intent, allocated, live, pg_image, credentials):
     created = _run(args, env)
     require(created.returncode == 0, 'BASELINE_TOOL_CREATE')
     tool_id = _cid(created.stdout.strip())
-    observed = adapter.installer_binding(intent, cid, pg_image, tool_id, image, source)
+    observed = adapter.installer_binding(intent, cid, pg_image, tool_id, image, source,
+                                          image_labels)
     require(validate_running_with_installer(intent, allocated, observed, tool_id) == live,
             'BASELINE_TOOL_TARGET_CHANGED')
     require(adapter.engine() == i.engine_id, 'BASELINE_ENGINE_CHANGED')

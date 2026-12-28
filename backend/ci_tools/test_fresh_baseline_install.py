@@ -16,6 +16,9 @@ TOOL = 'd'*64
 IMAGE = 'sha256:'+'e'*64
 SOURCE = '/hosted/workspace/backend'
 CREDS = _InstallerSecrets('5'*64, '6'*64)
+IMAGE_LABELS = {'com.docker.compose.project': 'quizblast-ci',
+                'com.docker.compose.service': 'backend',
+                'com.docker.compose.version': '2.35.1'}
 SUCCESS = ('PASS: local baseline provisioned; strict schema equivalence 297/297\n'
            'FRESH_BASELINE_WORKER: PASS\n')
 
@@ -29,6 +32,16 @@ class ToolEngine(FixtureEngine):
         super().__init__()
         self.tool_fault = fault
         self.tool_calls = []
+        self.image_reads = 0
+
+    def _installer_image_metadata(self, image):
+        self.image_reads += 1
+        labels = dict(IMAGE_LABELS)
+        if self.tool_fault == 'reserved_image':
+            labels['com.quizblast.fresh.operation'] = 'foreign'
+        if self.tool_fault == 'image_drift' and self.image_reads > 1:
+            labels['com.docker.compose.version'] = 'changed'
+        return {'Id': image, 'Labels': labels}
 
     def _installer_policy(self, installer_id):
         self.assert_tool(installer_id)
@@ -50,7 +63,7 @@ class ToolEngine(FixtureEngine):
                                    self.intent['socket_volume'])
             c = container()
             c['Id'], c['Image'], c['Name'] = TOOL, IMAGE, '/'+project+'-installer'
-            c['Config.Labels'] = {'com.quizblast.fresh.operation': op,
+            c['Config.Labels'] = {**IMAGE_LABELS, 'com.quizblast.fresh.operation': op,
                                   'com.quizblast.fresh.project': project,
                                   'com.quizblast.fresh.purpose': 'installer'}
             c['Mounts'] = [
@@ -61,7 +74,13 @@ class ToolEngine(FixtureEngine):
                 dict(Type='bind', Source=SOURCE, Target='/ci-source', ReadOnly=True),
                 dict(Type='volume', Source=socket, Target='/var/run/postgresql',
                      VolumeOptions={'NoCopy': True})]
-            if self.tool_fault == 'source_rw':
+            if self.tool_fault == 'label_extra':
+                c['Config.Labels']['unexpected.label'] = 'foreign'
+            elif self.tool_fault == 'label_change':
+                c['Config.Labels']['com.docker.compose.service'] = 'other'
+            elif self.tool_fault == 'name':
+                c['Name'] = '/foreign-tool'
+            elif self.tool_fault == 'source_rw':
                 c['Mounts'][0]['RW'] = True
             elif self.tool_fault == 'data':
                 c['Mounts'][1]['Name'] = self.intent['data_volume']
@@ -145,7 +164,11 @@ class BaselineInstallTests(unittest.TestCase):
                               ('data', 'DOCKER_INSTALLER_SOCKET'),
                               ('network', 'DOCKER_INSTALLER_NETWORK'),
                               ('third', 'UNEXPECTED_CONSUMER'),
-                              ('auto_remove', 'DOCKER_INSTALLER_POLICY')]:
+                              ('auto_remove', 'DOCKER_INSTALLER_POLICY'),
+                              ('label_extra', 'DOCKER_INSTALLER_LABELS'),
+                              ('label_change', 'DOCKER_INSTALLER_LABELS'),
+                              ('name', 'DOCKER_INSTALLER_NAME'),
+                              ('image_drift', 'DOCKER_INSTALLER_IMAGE_LABELS_CHANGED')]:
             with self.subTest(fault=fault):
                 f = ToolEngine(fault)
                 life = FreshTargetLifecycle(f, f.command)
@@ -155,6 +178,16 @@ class BaselineInstallTests(unittest.TestCase):
                         life.run_install()
                 self.assertEqual(life.state, 'QUARANTINED')
                 self.assertEqual(len(f.tool_calls), 1)
+
+    def test_reserved_image_identity_label_rejected_before_tool_creation(self):
+        f = ToolEngine('reserved_image')
+        life = FreshTargetLifecycle(f, f.command)
+        with patch('ci_tools.fresh_target_lifecycle.AdminBootstrap', return_value=InstallAdmin(f)), \
+                patch.object(worker, '_run', side_effect=f.tool_transport):
+            with self.assertRaisesRegex(FreshTargetError, '^DOCKER_INSTALLER_IMAGE_LABELS$'):
+                life.run_install()
+        self.assertEqual(life.state, 'QUARANTINED')
+        self.assertEqual(f.tool_calls, [])
 
     def test_failed_tool_or_leftover_quarantines_no_retry(self):
         for fault, reason in [('execution', 'BASELINE_TOOL_FAILED'),
