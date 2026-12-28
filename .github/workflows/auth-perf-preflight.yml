@@ -1,10 +1,10 @@
-name: AUTH Reconnect HTTP Operation Diagnostics
+name: AUTH Reconnect Harness Crossover
 
-# PRF-07B: diagnostic-only timing of the existing workload, in AB/BA order.
+# PRF-07C: balanced crossover of original and diagnostic harness on one runner.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-07B
+      - delivery/QB-AUTH-MP06-05-PRF-07C
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ permissions:
 jobs:
   paired-load:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     env:
       BASE_SHA: 222f040ea4fb98147e43277f1dcae36b7bb60d64
       CANDIDATE_SHA: 3651439feeda3c67e1113014f75123b8626af59b
@@ -84,7 +84,7 @@ jobs:
           print("PASS: sanitized diagnostic harness copy compiled")
           DIAG
 
-      - name: Repeat 100x10 reconnect workload in AB and BA order
+      - name: Crossover original and diagnostic harness with AB/BA order
         shell: bash
         run: |
           set -euo pipefail
@@ -95,8 +95,17 @@ jobs:
           # candidate immutable schema provisioner initializes BOTH databases
           # before the legacy or restricted runtime is started.
           candidate="$GITHUB_WORKSPACE/candidate"
-          for pair in 1 2; do
-            if test "$pair" = 1; then order='reference candidate'; else order='candidate reference'; fi
+          # Original AB, diagnostic BA, diagnostic AB, original BA.
+          # Each mode runs both orders, on the same runner and generator image.
+          for pair in 1 2 3 4; do
+            case "$pair" in
+              1) mode=original; order='reference candidate' ;;
+              2) mode=diagnostic; order='candidate reference' ;;
+              3) mode=diagnostic; order='reference candidate' ;;
+              4) mode=original; order='candidate reference' ;;
+            esac
+            harness="$candidate/tools/perf/quiz_load.py"
+            if test "$mode" = diagnostic; then harness="$RUNNER_TEMP/qb-prf-diag.py"; fi
           for variant in $order; do
             (
               set -euo pipefail
@@ -126,7 +135,7 @@ jobs:
                 exit "$rc"
               }
               trap cleanup EXIT
-              echo "PRF_PAIR=$pair PRF_VARIANT=$variant SHA=$(git -C "$root" rev-parse HEAD)"
+              echo "PRF_PAIR=$pair PRF_MODE=$mode PRF_VARIANT=$variant SHA=$(git -C "$root" rev-parse HEAD)"
               compose config --format json | python -c '
           import json,sys
           s=json.load(sys.stdin)["services"]
@@ -192,13 +201,14 @@ jobs:
               fi
               image="$(cat "$image_file")"
               docker image inspect "$image" --format '{{.Id}}'
-              python - "$id" "$image" "$project-generator" "$RUNNER_TEMP/qb-prf-diag.py" "$variant" "$pair" <<'PY'
+              python - "$id" "$image" "$project-generator" "$harness" "$variant" "$pair" "$mode" <<'PY'
           import bisect, json, math, os, subprocess, sys, tempfile, time
           from datetime import datetime, timezone
 
-          backend, image, generator, harness, variant, pair = sys.argv[1:]
+          backend, image, generator, harness, variant, pair, mode = sys.argv[1:]
           pair = int(pair)
-          assert pair in (1,2)
+          assert pair in (1,2,3,4) and mode in ('original','diagnostic')
+          assert mode == ('original' if pair in (1,4) else 'diagnostic')
           def output(*args):
               return subprocess.check_output(args, text=True, timeout=10).strip()
 
@@ -210,7 +220,7 @@ jobs:
           assert cores == 2 and mem_limit == 1073741824
           assert "uvicorn" in output("docker","exec",backend,"sh","-c",
                                      "tr '\\000' ' ' </proc/1/cmdline")
-          print(json.dumps({"pair":pair,"variant":variant,"backend_cpu_cores":cores,
+          print(json.dumps({"pair":pair,"mode":mode,"variant":variant,"backend_cpu_cores":cores,
                             "backend_memory_limit_bytes":mem_limit,
                             "generator_cpu_cores":1,"generator_memory_limit_bytes":536870912,
                             "clock_basis":"same hosted Linux kernel; no independent target clock claim"}))
@@ -230,7 +240,7 @@ jobs:
                      "container_memory_bytes":memory}
               assert rss > 0 and memory > 0
               samples.append(row)
-              print(json.dumps({"pair":pair,"variant":variant,"resource_sample":row,
+              print(json.dumps({"pair":pair,"mode":mode,"variant":variant,"resource_sample":row,
                                 "utc":datetime.now(timezone.utc).isoformat()}),flush=True)
 
           # Generator receives only synthetic account material created inside its own
@@ -294,9 +304,13 @@ jobs:
           assert len(result)==1, "Missing or duplicate workload summary"
           m=result[0]
           operations=[m["http_operations"] for m in metrics if "http_operations" in m]
-          assert len(operations)==1 and len(operations[0])==m["http_sample_count"]==35
-          print("PRF_HTTP_OPERATIONS="+json.dumps({"pair":pair,"variant":variant,"samples":operations[0]}),flush=True)
-          print("PRF_REPEAT_METRICS="+json.dumps({"pair":pair,"variant":variant,
+          assert m["http_sample_count"]==35
+          if mode=="diagnostic":
+              assert len(operations)==1 and len(operations[0])==35
+              print("PRF_HTTP_OPERATIONS="+json.dumps({"pair":pair,"mode":mode,"variant":variant,"samples":operations[0]}),flush=True)
+          else:
+              assert not operations, "Original harness must not emit diagnostic samples"
+          print("PRF_REPEAT_METRICS="+json.dumps({"pair":pair,"mode":mode,"variant":variant,
               "http_p95_ms":m["http_p95_ms"],"http_sample_count":m["http_sample_count"],
               "delivery_p95_ms":m["question_delivery_p95_ms_estimate"],
               "reconnect_p95_ms":m["reconnect_p95_ms"],"answers_counted":m["answers_counted"],
@@ -319,7 +333,7 @@ jobs:
               rolling.append((cpus[i]-at)/1e6/30/cores*100)
           peak_rss=max(s["rss_bytes"] for s in samples)
           peak_mem=max(s["container_memory_bytes"] for s in samples)
-          summary={"pair":pair,"variant":variant,"scope":"entire generator load window including setup; not per-question phase",
+          summary={"pair":pair,"mode":mode,"variant":variant,"scope":"entire generator load window including setup; not per-question phase",
                    "seconds":elapsed,"sample_count":len(samples),"mean_cpu_pct_of_limit":mean,
                    "max_rolling_30s_cpu_pct_of_limit":max(rolling) if rolling else None,
                    "peak_rss_bytes":peak_rss,"peak_rss_pct_of_limit":peak_rss/mem_limit*100,
@@ -333,4 +347,4 @@ jobs:
             )
           done
           done
-          echo 'PRF-07B PASS: two diagnostic pairs in AB/BA order completed; operation-level review pending.'
+          echo 'PRF-07C PASS: four crossover pairs completed; causal review pending.'
