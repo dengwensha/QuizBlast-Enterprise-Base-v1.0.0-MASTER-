@@ -1,11 +1,11 @@
-name: AUTH Start Game Phase Timing
+name: AUTH Start Persistence Phase Timing
 
-# PRF-08B: phase timing in temporary CI checkouts, never committed product code.
-# Same diagnostic patch applied to both immutable variants; not causal role proof.
+# PRF-08C: split intermittent start persistence time on temporary CI checkouts.
+# Four AB/BA pairs; no product changes, extra flushes, privileges or SQL logging.
 on:
   push:
     branches:
-      - delivery/QB-AUTH-MP06-05-PRF-08B
+      - delivery/QB-AUTH-MP06-05-PRF-08C
 
 permissions:
   contents: read
@@ -80,16 +80,44 @@ jobs:
                       f'quiz-start-{name};dur={(b-a)*1000:.3f}'
                       for name, a, b in zip(names, ticks, ticks[1:]))
               return {'status': 'started'}""")
+          replace_once("    ticks = [time.perf_counter()]", "    from app.services.game_recovery import prf_start_probe\n    ticks = [time.perf_counter()]")
+          replace_once("    try:\n        persist_loop_transition", "    db_phases = {}\n    probe_token = prf_start_probe.set(db_phases)\n    try:\n        persist_loop_transition")
+          replace_once("        raise HTTPException(503, detail='game_start_persistence_unavailable') from None\n", "        raise HTTPException(503, detail='game_start_persistence_unavailable') from None\n    finally:\n        prf_start_probe.reset(probe_token)\n")
+          replace_once("          for name, a, b in zip(names, ticks, ticks[1:]))", "          for name, a, b in zip(names, ticks, ticks[1:]))\n        if db_phases:\n            response.headers['Server-Timing'] += ', ' + ', '.join(\n                f'quiz-db-{name};dur={duration:.3f}' for name, duration in db_phases.items())")
           for path, code in zip(paths, originals):
               _, begin, end = extract(code)
               result = code[:begin] + block + code[end:]
               ast.parse(result)
               path.write_text(result)
               print("PRF_PROBE_SHA256="+hashlib.sha256(result.encode()).hexdigest())
-          print("PASS: identical bounded phase probe in disposable source checkouts")
+          recovery_paths = [path.parent / "services/game_recovery.py" for path in paths]
+          recovery_sources = [p.read_text() for p in recovery_paths]
+          def recovery_block(code):
+              begin = code.index("def persist_game_state(")
+              end = code.index("def room_state(", begin)
+              return code[begin:end], begin, end
+          original = [recovery_block(code)[0] for code in recovery_sources]
+          assert original[0] == original[1], "Persistence differs at immutable sources"
+          block = original[0]
+          replace_once("def persist_game_state(", "from contextvars import ContextVar\nimport time as _prf_clock\nprf_start_probe = ContextVar('prf_start_probe', default=None)\n\ndef persist_game_state(")
+          replace_once("    room = session.get(GameRoom, pin)", "    probe = prf_start_probe.get()\n    stamps = [_prf_clock.perf_counter()] if probe is not None else None\n    room = session.get(GameRoom, pin)\n    if stamps is not None: stamps.append(_prf_clock.perf_counter())")
+          replace_once("    for player in room.players:", "    if stamps is not None: stamps.append(_prf_clock.perf_counter())\n    players = room.players\n    if stamps is not None: stamps.append(_prf_clock.perf_counter())\n    for player in players:")
+          replace_once("    session.commit()", """    if stamps is not None: stamps.append(_prf_clock.perf_counter())
+              session.commit()
+              if stamps is not None:
+                  stamps.append(_prf_clock.perf_counter())
+                  names = ('room-get', 'room-assign', 'players-load', 'players-assign', 'commit')
+                  probe.update({name: (b-a)*1000 for name, a, b in zip(names, stamps, stamps[1:])})""")
+          for path, code in zip(recovery_paths, recovery_sources):
+              _, begin, end = recovery_block(code)
+              result = code[:begin] + block + code[end:]
+              ast.parse(result)
+              path.write_text(result)
+              print("PRF_DB_PROBE_SHA256="+hashlib.sha256(result.encode()).hexdigest())
+          print("PASS: identical bounded start and DB phase probes in disposable source checkouts")
           PHASE
           for variant in reference candidate; do
-            test "$(git -C "$variant" diff --name-only)" = backend/app/main.py
+            test "$(git -C "$variant" diff --name-only)" = "$(printf '%s\n' backend/app/main.py backend/app/services/game_recovery.py)"
             git -C "$variant" diff --check
           done
           # Instrument a temporary copy of the common harness.
@@ -143,6 +171,20 @@ jobs:
                       require(sum(phases.values()) <= app_ms + 0.05, "Phase durations exceed application duration")
                       record["phases_ms"] = phases
                       record["app_outside_measured_phases_ms"] = round(app_ms-sum(phases.values()),3)
+                      db_phases = {}
+                      for header in server_timings:
+                          for item in header.split(","):
+                              key, sep, value = item.strip().partition(";dur=")
+                              if key.startswith("quiz-db-"):
+                                  phase = key[len("quiz-db-"):]
+                                  require(sep and phase not in db_phases, "Invalid duplicate DB phase")
+                                  db_phases[phase] = float(value)
+                      require(set(db_phases) == {"room-get","room-assign","players-load","players-assign","commit"},
+                              "Incomplete persistence phase metrics")
+                      require(all(math.isfinite(v) and v >= 0 for v in db_phases.values()), "Invalid DB phase duration")
+                      require(sum(db_phases.values()) <= phases["persist"] + 0.05, "DB phases exceed persistence duration")
+                      record["db_phases_ms"] = db_phases
+                      record["persist_outside_db_phases_ms"] = round(phases["persist"]-sum(db_phases.values()),3)
                   http_operations.append(record)
           '''.strip("\n"))
           anchor='    print(json.dumps({"players": args.players, "questions": args.questions,'
@@ -163,11 +205,11 @@ jobs:
           # candidate immutable schema provisioner initializes BOTH databases
           # before the legacy or restricted runtime is started.
           candidate="$GITHUB_WORKSPACE/candidate"
-          # Same opt-in telemetry for both variants; AB then BA with fresh DBs.
-          for pair in 1 2; do
+          # Four paired runs to retain intermittent behavior; fresh DB for every run.
+          for pair in 1 2 3 4; do
             case "$pair" in
-              1) mode=diagnostic; order='reference candidate' ;;
-              2) mode=diagnostic; order='candidate reference' ;;
+              1|3) mode=diagnostic; order='reference candidate' ;;
+              2|4) mode=diagnostic; order='candidate reference' ;;
             esac
             harness="$RUNNER_TEMP/qb-prf-diag.py"
           for variant in $order; do
@@ -272,7 +314,7 @@ jobs:
 
           backend, image, generator, harness, variant, pair, mode = sys.argv[1:]
           pair = int(pair)
-          assert pair in (1,2) and mode == 'diagnostic'
+          assert pair in (1,2,3,4) and mode == 'diagnostic'
           def output(*args):
               return subprocess.check_output(args, text=True, timeout=10).strip()
 
@@ -372,7 +414,7 @@ jobs:
           assert len(operations)==1 and len(operations[0])==35
           rows=operations[0]
           starts=[r for r in rows if r["operation"]=="start_game"]
-          assert len(starts)==1 and len(starts[0]["phases_ms"])==6
+          assert len(starts)==1 and len(starts[0]["phases_ms"])==6 and len(starts[0]["db_phases_ms"])==5
           assert all(math.isfinite(r[k]) for r in rows for k in ("ms","app_ms","residual_ms"))
           print("PRF_HTTP_OPERATIONS="+json.dumps({"pair":pair,"mode":mode,"variant":variant,"samples":rows}),flush=True)
           print("PRF_START_TIMING="+json.dumps({"pair":pair,"variant":variant,**starts[0]}),flush=True)
@@ -413,4 +455,4 @@ jobs:
             )
           done
           done
-          echo 'PRF-08B PASS: four phase-instrumented workloads; timing review pending.'
+          echo 'PRF-08C PASS: eight phase-instrumented workloads; persistence timing review pending.'
