@@ -191,6 +191,205 @@ def check_column_and_sequence_privileges(engine, runtime):
                     "Synthetic probe cleanup failed")
     verify_no_probe_access()
     print("PASS A03-S01: temporary probe privileges removed before existing CI grants")
+    check_import_history_permissions(engine, runtime, identity)
+
+
+def check_import_history_permissions(engine, runtime, identity):
+    """A03-S02: actual import path with no UPDATE on import history.
+
+    This is a narrow, temporary entitlement probe in the existing isolated
+    socket fixture. It is not the final runtime grant set.
+    """
+    from io import BytesIO
+    from secrets import token_hex
+    from fastapi import UploadFile
+    from openpyxl import Workbook
+    from sqlalchemy.engine import URL
+
+    owner = "acl-import@example.invalid"
+    quiz_id = -2147483647
+    grants = (
+        ("GRANT USAGE ON SCHEMA public TO qb_local_runtime",
+         "REVOKE USAGE ON SCHEMA public FROM qb_local_runtime"),
+        ("GRANT SELECT ON public.quizzes, public.game_rooms TO qb_local_runtime",
+         "REVOKE SELECT ON public.quizzes, public.game_rooms FROM qb_local_runtime"),
+        ("GRANT UPDATE(title) ON public.quizzes TO qb_local_runtime",
+         "REVOKE UPDATE(title) ON public.quizzes FROM qb_local_runtime"),
+        ("GRANT SELECT, INSERT ON public.questions, public.import_history TO qb_local_runtime",
+         "REVOKE SELECT, INSERT ON public.questions, public.import_history FROM qb_local_runtime"),
+        ("GRANT USAGE ON SEQUENCE public.questions_id_seq, public.import_history_id_seq TO qb_local_runtime",
+         "REVOKE USAGE ON SEQUENCE public.questions_id_seq, public.import_history_id_seq FROM qb_local_runtime"),
+    )
+
+    def verify_no_import_access(conn):
+        flags = conn.execute(text("""
+            SELECT pg_catalog.has_any_column_privilege(current_user,'public.quizzes','SELECT'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.quizzes','UPDATE'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.game_rooms','SELECT'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.questions','SELECT'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.questions','INSERT'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.import_history','SELECT'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.import_history','INSERT'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.import_history','UPDATE'),
+                   pg_catalog.has_sequence_privilege(current_user,'public.questions_id_seq','USAGE'),
+                   pg_catalog.has_sequence_privilege(current_user,'public.import_history_id_seq','USAGE')
+        """)).one()
+        require(tuple(flags) == (False,) * 10, "Unexpected import probe privileges")
+
+    with runtime.begin() as conn:
+        identity(conn, "qb_local_runtime")
+        verify_no_import_access(conn)
+    with engine.begin() as conn:
+        identity(conn, p.ROLE)
+        for table in ("quizzes", "questions", "import_history", "game_rooms"):
+            # Fixed test-only inventory; all four must be empty.
+            require(conn.execute(text("SELECT count(*) FROM public." + table)).scalar_one() == 0,
+                    "Empty import fixture required")
+        conn.execute(text("INSERT INTO public.quizzes(id,title,owner_email) VALUES (:id,'acl-import',:owner)"),
+                     {"id": quiz_id, "owner": owner})
+        for grant, _ in grants:
+            conn.execute(text(grant))
+
+    def upload(question):
+        workbook = Workbook()
+        try:
+            ws = workbook.active
+            ws.append(["Question", "OptionA", "OptionB", "OptionC", "OptionD", "Correct", "Time"])
+            ws.append([question, "A", "B", "C", "D", "A", 15])
+            stream = BytesIO()
+            workbook.save(stream)
+            stream.seek(0)
+            return stream
+        finally:
+            workbook.close()
+
+    def verify_history(session_id, status, count):
+        with runtime.begin() as conn:
+            identity(conn, "qb_local_runtime")
+            flags = conn.execute(text("""
+                SELECT pg_catalog.has_table_privilege(current_user,'public.import_history','SELECT'),
+                       pg_catalog.has_table_privilege(current_user,'public.import_history','INSERT'),
+                       pg_catalog.has_table_privilege(current_user,'public.import_history','UPDATE'),
+                       pg_catalog.has_any_column_privilege(current_user,'public.import_history','UPDATE')
+            """)).one()
+            require(tuple(flags) == (True, True, False, False), "Import UPDATE unexpectedly granted")
+            history = conn.execute(text("""
+                SELECT status,imported_rows,total_rows,error_rows
+                FROM public.import_history WHERE session_id=:sid AND owner_email=:owner AND quiz_id=:id
+            """), {"sid": session_id, "owner": owner, "id": quiz_id}).one()
+            require(tuple(history[:3]) == (status, 1 if status == "SUCCESS" else 0, 1)
+                    and history[3] == (0 if status == "SUCCESS" else 1),
+                    "Unexpected persisted import history")
+            require(conn.execute(text("SELECT count(*) FROM public.questions WHERE quiz_id=:id"),
+                                 {"id": quiz_id}).scalar_one() == count,
+                    "Unexpected persisted question count")
+
+    # Use a URL query parameter for the Unix socket directory, rather than
+    # serializing the directory as a URL authority/hostname. No TCP fallback.
+    url = URL.create(runtime.url.drivername, username=runtime.url.username,
+                     password=runtime.url.password, database=p.DATABASE,
+                     query={"host": p.SOCKET, "port": "5432"})
+    try:
+        require("app.main" not in sys.modules, "Application already initialized")
+        with patch.dict(os.environ, {"DATABASE_URL": url.render_as_string(hide_password=False),
+                                    "SECRET_KEY": token_hex(32), "QB_POLL_ENABLED": "0"}):
+            import app.main as main_app
+            try:
+                with main_app.engine.begin() as conn:
+                    identity(conn, "qb_local_runtime")
+                token = "Bearer " + main_app.create_access_token({"sub": owner})
+                operations = []
+                inject_fault = [False]
+                fault_reached = []
+
+                def trace(conn, cursor, statement, params, context, executemany):
+                    compiled = context.compiled
+                    table = getattr(getattr(compiled, "statement", None), "table", None)
+                    name = getattr(table, "name", None)
+                    if name not in ("questions", "import_history"):
+                        return
+                    if context.isinsert:
+                        operations.append((name, "INSERT"))
+                        if inject_fault[0] and name == "questions" and not fault_reached:
+                            # The real question INSERT has executed. Raising now
+                            # forces the import transaction to roll back, then
+                            # the app writes FAILED history in a new transaction.
+                            fault_reached.append(True)
+                            raise RuntimeError("synthetic import transaction fault")
+                    elif context.isupdate:
+                        operations.append((name, "UPDATE"))
+
+                event.listen(main_app.engine, "after_cursor_execute", trace)
+                try:
+                    with upload("ACL successful synthetic question") as stream:
+                        result = main_app._commit_quiz_import(
+                            quiz_id, UploadFile(file=stream, filename="acl-success.xlsx"), token)
+                    require(result.get("success") is True and result.get("imported") == 1,
+                            "Restricted successful import failed")
+                    success_id = result.get("session_id")
+                    require(bool(success_id) and operations.count(("import_history", "INSERT")) == 1
+                            and operations.count(("questions", "INSERT")) == 1
+                            and ("import_history", "UPDATE") not in operations,
+                            "Unexpected successful import SQL")
+                    verify_history(success_id, "SUCCESS", 1)
+                    with runtime.connect() as conn:
+                        tx = conn.begin()
+                        try:
+                            identity(conn, "qb_local_runtime")
+                            try:
+                                conn.execute(text("""
+                                    UPDATE public.import_history SET imported_rows=0
+                                    WHERE session_id=:sid
+                                """), {"sid": success_id})
+                            except DBAPIError as error:
+                                require(getattr(error.orig, "pgcode", None) == "42501",
+                                        "Import history denial wrong SQLSTATE")
+                            else:
+                                raise AssertionError("Import history UPDATE unexpectedly allowed")
+                        finally:
+                            tx.rollback()
+                    verify_history(success_id, "SUCCESS", 1)
+                    print("PASS A03-S02: real import SUCCESS with INSERT-only history, no UPDATE entitlement")
+
+                    operations.clear()
+                    inject_fault[0] = True
+                    with upload("ACL rolled-back synthetic question") as stream:
+                        result = main_app._commit_quiz_import(
+                            quiz_id, UploadFile(file=stream, filename="acl-failure.xlsx"), token)
+                    failure_id = result.get("session_id")
+                    require(result.get("error") == "commit_failed" and result.get("imported") == 0
+                            and bool(failure_id) and failure_id != success_id and fault_reached == [True],
+                            "Restricted import failure not reached")
+                    require(operations.count(("questions", "INSERT")) == 1
+                            and operations.count(("import_history", "INSERT")) >= 1
+                            and ("import_history", "UPDATE") not in operations,
+                            "Unexpected failed import SQL")
+                    verify_history(failure_id, "FAILED", 1)
+                    verify_history(success_id, "SUCCESS", 1)
+                    with runtime.begin() as conn:
+                        identity(conn, "qb_local_runtime")
+                        require(conn.execute(text("SELECT count(*) FROM public.import_history WHERE quiz_id=:id"),
+                                             {"id": quiz_id}).scalar_one() == 2, "Unexpected history rows")
+                    print("PASS A03-S02: real question INSERT rolled back; FAILED history inserted without UPDATE")
+                finally:
+                    event.remove(main_app.engine, "after_cursor_execute", trace)
+            finally:
+                main_app.engine.dispose()
+    finally:
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            for _, revoke in reversed(grants):
+                conn.execute(text(revoke))
+            conn.execute(text("DELETE FROM public.questions WHERE quiz_id=:id"), {"id": quiz_id})
+            conn.execute(text("DELETE FROM public.import_history WHERE quiz_id=:id AND owner_email=:owner"),
+                         {"id": quiz_id, "owner": owner})
+            require(conn.execute(text("DELETE FROM public.quizzes WHERE id=:id AND owner_email=:owner"),
+                                 {"id": quiz_id, "owner": owner}).rowcount == 1,
+                    "Synthetic import quiz cleanup failed")
+    with runtime.begin() as conn:
+        identity(conn, "qb_local_runtime")
+        verify_no_import_access(conn)
+    print("PASS A03-S02: temporary import privileges removed before existing CI grants")
 
 
 def run():
