@@ -192,6 +192,7 @@ def check_column_and_sequence_privileges(engine, runtime):
     verify_no_probe_access()
     print("PASS A03-S01: temporary probe privileges removed before existing CI grants")
     check_import_history_permissions(engine, runtime, identity)
+    check_fixed_lock_application_paths(engine, runtime, identity)
 
 
 def check_import_history_permissions(engine, runtime, identity):
@@ -490,7 +491,51 @@ def check_fixed_lock_column(engine, runtime, identity, table):
     print("PASS A03-S05: " + table + " temporary column and grant removed")
 
 
-def check_catalog_lock_permissions(engine, runtime, identity):
+def check_fixed_lock_application_paths(engine, runtime, identity):
+    """A03-S06: repeat actual application pathways with the S05 column only.
+
+    Install and remove the candidate DDL in the existing disposable CI
+    fixture. No baseline, production ACL, or ORM model changes.
+    """
+    tables = ("quizzes", "published_quiz_sets", "event_game_sessions", "event_step_sessions")
+    with engine.begin() as conn:
+        identity(conn, p.ROLE)
+        for table in tables:
+            conn.execute(text(f"ALTER TABLE public.{table} ADD COLUMN qb_acl_lock_probe "
+                              "boolean NOT NULL DEFAULT true CHECK (qb_acl_lock_probe = true)"))
+    try:
+        check_catalog_lock_permissions(engine, runtime, identity, fixed=True)
+    finally:
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            for table in reversed(tables):
+                conn.execute(text(f"ALTER TABLE public.{table} DROP COLUMN qb_acl_lock_probe"))
+    result = validate(load_contract(), inspect_schema(engine))
+    require(result.passed and result.matched == 297, "S06 final schema mismatch")
+    print("PASS A03-S06: temporary fixed columns removed; exact baseline 297/297")
+
+
+def verify_fixed_lock_acl(conn, table, active):
+    """Verify every effective column UPDATE and grant option, not just a sample."""
+    require(table in ("quizzes", "published_quiz_sets", "event_game_sessions",
+                      "event_step_sessions"), "Unexpected fixed ACL table")
+    rows = conn.execute(text("""
+        SELECT a.attname,
+               pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,'UPDATE'),
+               pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,'UPDATE WITH GRANT OPTION')
+        FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+        WHERE c.oid=CAST(:relation AS regclass)
+          AND a.attnum>0 AND NOT a.attisdropped
+    """), {"relation": "public." + table}).all()
+    require(len(rows) > 1 and sum(name == "qb_acl_lock_probe" for name, _, _ in rows) == 1,
+            "Missing fixed-column ACL target")
+    for name, allowed, grantable in rows:
+        require(allowed == (active and name == "qb_acl_lock_probe") and not grantable,
+                "Unexpected fixed application ACL: " + table + "." + name)
+
+
+def check_catalog_lock_permissions(engine, runtime, identity, *, fixed=False):
     """A03-S03: actual room eligibility and content-copy locking paths.
 
     Probe columns are temporary and do not authorize production mutation.
@@ -503,19 +548,22 @@ def check_catalog_lock_permissions(engine, runtime, identity):
     set_id = -2147483647
     owner = "acl-catalog@example.invalid"
     tables = ("quizzes", "published_quiz_sets", "questions")
+    quiz_column = "qb_acl_lock_probe" if fixed else "title"
+    set_column = "qb_acl_lock_probe" if fixed else "description"
+    label = "A03-S06" if fixed else "A03-S03"
 
     def check_access(conn, quiz_update=False, set_update=False, active=True):
-        flags = conn.execute(text("""
+        flags = conn.execute(text(f"""
             SELECT pg_catalog.has_table_privilege(current_user,'public.quizzes','SELECT'),
                    pg_catalog.has_table_privilege(current_user,'public.published_quiz_sets','SELECT'),
                    pg_catalog.has_table_privilege(current_user,'public.questions','SELECT'),
                    pg_catalog.has_table_privilege(current_user,'public.quizzes','UPDATE'),
                    pg_catalog.has_table_privilege(current_user,'public.published_quiz_sets','UPDATE'),
                    pg_catalog.has_any_column_privilege(current_user,'public.quizzes','UPDATE'),
-                   pg_catalog.has_column_privilege(current_user,'public.quizzes','title','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.quizzes','{quiz_column}','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.quizzes','owner_email','UPDATE'),
                    pg_catalog.has_any_column_privilege(current_user,'public.published_quiz_sets','UPDATE'),
-                   pg_catalog.has_column_privilege(current_user,'public.published_quiz_sets','description','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.published_quiz_sets','{set_column}','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.published_quiz_sets','is_published','UPDATE'),
                    pg_catalog.has_table_privilege(current_user,'public.quizzes','INSERT'),
                    pg_catalog.has_table_privilege(current_user,'public.questions','INSERT'),
@@ -525,6 +573,9 @@ def check_catalog_lock_permissions(engine, runtime, identity):
         expected = (active, active, active, False, False, quiz_update, quiz_update,
                     False, set_update, set_update, False, active, active, active, active)
         require(tuple(flags) == expected, "Unexpected catalog probe ACL")
+        if fixed:
+            verify_fixed_lock_acl(conn, "quizzes", quiz_update)
+            verify_fixed_lock_acl(conn, "published_quiz_sets", set_update)
 
     def room_lock(db):
         quiz = main_app.room_builder.lock_quiz(db, quiz_id, owner, require_questions=True)
@@ -598,28 +649,31 @@ def check_catalog_lock_permissions(engine, runtime, identity):
         probe(room_lock, expect_denied=True)
         with engine.begin() as conn:
             identity(conn, p.ROLE)
-            conn.execute(text("GRANT UPDATE(title) ON public.quizzes TO qb_local_runtime"))
+            conn.execute(text(f"GRANT UPDATE({quiz_column}) ON public.quizzes TO qb_local_runtime"))
         probe(room_lock, quiz_update=True)
+        if fixed:
+            probe(lambda db: db.execute(text("UPDATE public.quizzes SET title=title WHERE id=-2147483647")),
+                  quiz_update=True, expect_denied=True)
         # The catalog join locks PublishedQuizSet only (FOR UPDATE OF).
         # Having UPDATE on quizzes does not satisfy that lock requirement.
         probe(copy_set, quiz_update=True, expect_denied=True)
         with engine.begin() as conn:
             identity(conn, p.ROLE)
-            conn.execute(text("REVOKE UPDATE(title) ON public.quizzes FROM qb_local_runtime"))
-            conn.execute(text("GRANT UPDATE(description) ON public.published_quiz_sets TO qb_local_runtime"))
+            conn.execute(text(f"REVOKE UPDATE({quiz_column}) ON public.quizzes FROM qb_local_runtime"))
+            conn.execute(text(f"GRANT UPDATE({set_column}) ON public.published_quiz_sets TO qb_local_runtime"))
         probe(copy_set, set_update=True)
         probe(room_lock, set_update=True, expect_denied=True)
         probe(lambda db: db.execute(text("""
             UPDATE public.published_quiz_sets SET is_published=false WHERE id=-2147483647
         """)), set_update=True, expect_denied=True)
-        # Explicitly test that the probe column can actually be changed; a
-        # column grant is not a read-only lock permission. Rollback afterwards.
+        # Old probe grants allow a business-column write; the fixed-only
+        # candidate must deny that same statement. Rollback afterwards.
         def description_write(db):
             require(db.execute(text("""
                 UPDATE public.published_quiz_sets SET description='changed'
                 WHERE id=-2147483647 RETURNING description
             """)).scalar_one() == "changed", "Column write proof failed")
-        probe(description_write, set_update=True)
+        probe(description_write, set_update=True, expect_denied=fixed)
         with engine.begin() as conn:
             identity(conn, p.ROLE)
             require(conn.execute(text("SELECT count(*) FROM public.quizzes")).scalar_one() == 1
@@ -629,20 +683,24 @@ def check_catalog_lock_permissions(engine, runtime, identity):
                         WHERE id=-2147483647
                     """)).one()) == ("synthetic", True),
                     "Catalog copy or write rollback incomplete")
-        print("PASS A03-S03: real RoomBuilder lock requires quizzes UPDATE only")
-        print("PASS A03-S03: real catalog copy locks published set only; clone rolled back")
-        print("PASS A03-S03: published is_published write denied 42501; probe description write rolled back")
-        # Old candidates must not coexist with the fixed-column proof.
-        with engine.begin() as conn:
-            identity(conn, p.ROLE)
-            conn.execute(text("REVOKE UPDATE(description) ON public.published_quiz_sets FROM qb_local_runtime"))
-        for table in ("quizzes", "published_quiz_sets"):
-            check_fixed_lock_column(engine, runtime, identity, table)
+        print(f"PASS {label}: real RoomBuilder lock requires quizzes UPDATE only")
+        print(f"PASS {label}: real catalog copy locks published set only; clone rolled back")
+        if fixed:
+            print("PASS A03-S06: published business writes denied 42501; description preserved")
+        else:
+            print("PASS A03-S03: published is_published write denied 42501; probe description write rolled back")
+        if not fixed:
+            # Old candidates must not coexist with the fixed-column proof.
+            with engine.begin() as conn:
+                identity(conn, p.ROLE)
+                conn.execute(text(f"REVOKE UPDATE({set_column}) ON public.published_quiz_sets FROM qb_local_runtime"))
+            for table in ("quizzes", "published_quiz_sets"):
+                check_fixed_lock_column(engine, runtime, identity, table)
     finally:
         with engine.begin() as conn:
             identity(conn, p.ROLE)
-            conn.execute(text("REVOKE UPDATE(title) ON public.quizzes FROM qb_local_runtime"))
-            conn.execute(text("REVOKE UPDATE(description) ON public.published_quiz_sets FROM qb_local_runtime"))
+            conn.execute(text(f"REVOKE UPDATE({quiz_column}) ON public.quizzes FROM qb_local_runtime"))
+            conn.execute(text(f"REVOKE UPDATE({set_column}) ON public.published_quiz_sets FROM qb_local_runtime"))
             for _, revoke in reversed(grants):
                 conn.execute(text(revoke))
             for table in ("questions", "published_quiz_sets", "quizzes"):
@@ -651,11 +709,11 @@ def check_catalog_lock_permissions(engine, runtime, identity):
     with runtime.begin() as conn:
         identity(conn, "qb_local_runtime")
         check_access(conn, active=False)
-    print("PASS A03-S03: temporary catalog privileges removed")
-    check_event_session_lock_permissions(engine, runtime, identity)
+    print(f"PASS {label}: temporary catalog privileges removed")
+    check_event_session_lock_permissions(engine, runtime, identity, fixed=fixed)
 
 
-def check_event_session_lock_permissions(engine, runtime, identity):
+def check_event_session_lock_permissions(engine, runtime, identity, *, fixed=False):
     """A03-S04: actual save_game completion, no table-wide link UPDATE.
 
     Isolated fixture only. created_at and quiz_id are probe columns, not
@@ -666,6 +724,9 @@ def check_event_session_lock_permissions(engine, runtime, identity):
     require(main_app is not None, "Application model import required")
     tables = ("quizzes", "event_drafts", "event_game_sessions", "event_step_sessions",
               "event_reports", "event_step_reports", "game_rooms", "game_players")
+    legacy_column = "qb_acl_lock_probe" if fixed else "created_at"
+    step_column = "qb_acl_lock_probe" if fixed else "quiz_id"
+    label = "A03-S06" if fixed else "A03-S04"
     legacy_event, step_event = "a" * 32, "b" * 32
     legacy_pin, step_pin = "910001", "910002"
     legacy_instance, step_instance = "1" * 32, "2" * 32
@@ -696,25 +757,28 @@ def check_event_session_lock_permissions(engine, runtime, identity):
                              active and table in ("game_rooms", "game_players"))
             require(tuple(flags) == (active, active and table in ("event_reports", "event_step_reports"),
                                     False, False, column_update), "Unexpected event table privilege")
-        flags = conn.execute(text("""
+        flags = conn.execute(text(f"""
             SELECT pg_catalog.has_any_column_privilege(current_user,'public.event_game_sessions','UPDATE'),
-                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','created_at','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','{legacy_column}','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','quiz_id','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','instance_id','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','pin','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','event_id','UPDATE'),
                    pg_catalog.has_any_column_privilege(current_user,'public.event_step_sessions','UPDATE'),
-                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','quiz_id','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','{step_column}','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','instance_id','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','pin','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','event_id','UPDATE'),
                    pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','step_id','UPDATE'),
-                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','created_at','UPDATE WITH GRANT OPTION'),
-                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','quiz_id','UPDATE WITH GRANT OPTION')
+                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','{legacy_column}','UPDATE WITH GRANT OPTION'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','{step_column}','UPDATE WITH GRANT OPTION')
         """)).one()
         require(tuple(flags) == (legacy, legacy, False, False, False, False,
                                   step, step, False, False, False, False, False, False),
                 "Unexpected link column privilege")
+        if fixed:
+            verify_fixed_lock_acl(conn, "event_game_sessions", legacy)
+            verify_fixed_lock_acl(conn, "event_step_sessions", step)
 
     def check_state(legacy_done, step_done):
         with engine.begin() as conn:
@@ -807,7 +871,7 @@ def check_event_session_lock_permissions(engine, runtime, identity):
         check_state(False, False)
         with engine.begin() as conn:
             identity(conn, p.ROLE)
-            conn.execute(text("GRANT UPDATE(created_at) ON public.event_game_sessions TO qb_local_runtime"))
+            conn.execute(text(f"GRANT UPDATE({legacy_column}) ON public.event_game_sessions TO qb_local_runtime"))
         complete(legacy_pin, legacy_instance, legacy=True)
         check_state(True, False)
         complete(legacy_pin, legacy_instance, legacy=True)
@@ -818,31 +882,32 @@ def check_event_session_lock_permissions(engine, runtime, identity):
         check_state(True, False)
         with engine.begin() as conn:
             identity(conn, p.ROLE)
-            conn.execute(text("GRANT UPDATE(quiz_id) ON public.event_step_sessions TO qb_local_runtime"))
+            conn.execute(text(f"GRANT UPDATE({step_column}) ON public.event_step_sessions TO qb_local_runtime"))
         complete(step_pin, step_instance, legacy=True, step=True)
         check_state(True, True)
         complete(step_pin, step_instance, legacy=True, step=True)
         check_state(True, True)
         with engine.begin() as conn:
             identity(conn, p.ROLE)
-            conn.execute(text("REVOKE UPDATE(created_at) ON public.event_game_sessions FROM qb_local_runtime"))
+            conn.execute(text(f"REVOKE UPDATE({legacy_column}) ON public.event_game_sessions FROM qb_local_runtime"))
         complete(step_pin, step_instance, step=True, denied=True)
         check_state(True, True)
-        print("PASS A03-S04: legacy completion and idempotent report with narrow link UPDATE")
-        print("PASS A03-S04: step completion requires both link lock privileges; absent legacy row still checked")
-        print("PASS A03-S04: denied completions leave reports, room, players and links unchanged")
-        with engine.begin() as conn:
-            identity(conn, p.ROLE)
-            conn.execute(text("REVOKE UPDATE(quiz_id) ON public.event_step_sessions FROM qb_local_runtime"))
-        for table in ("event_game_sessions", "event_step_sessions"):
-            check_fixed_lock_column(engine, runtime, identity, table)
-        check_state(True, True)
+        print(f"PASS {label}: legacy completion and idempotent report with narrow link UPDATE")
+        print(f"PASS {label}: step completion requires both link lock privileges; absent legacy row still checked")
+        print(f"PASS {label}: denied completions leave reports, room, players and links unchanged")
+        if not fixed:
+            with engine.begin() as conn:
+                identity(conn, p.ROLE)
+                conn.execute(text(f"REVOKE UPDATE({step_column}) ON public.event_step_sessions FROM qb_local_runtime"))
+            for table in ("event_game_sessions", "event_step_sessions"):
+                check_fixed_lock_column(engine, runtime, identity, table)
+            check_state(True, True)
     finally:
         main_app.engine.dispose()
         with engine.begin() as conn:
             identity(conn, p.ROLE)
-            conn.execute(text("REVOKE UPDATE(created_at) ON public.event_game_sessions FROM qb_local_runtime"))
-            conn.execute(text("REVOKE UPDATE(quiz_id) ON public.event_step_sessions FROM qb_local_runtime"))
+            conn.execute(text(f"REVOKE UPDATE({legacy_column}) ON public.event_game_sessions FROM qb_local_runtime"))
+            conn.execute(text(f"REVOKE UPDATE({step_column}) ON public.event_step_sessions FROM qb_local_runtime"))
             for _, revoke in reversed(grants):
                 conn.execute(text(revoke))
             for table, key, values in (
@@ -864,7 +929,7 @@ def check_event_session_lock_permissions(engine, runtime, identity):
     with runtime.begin() as conn:
         identity(conn, "qb_local_runtime")
         check_access(conn, active=False)
-    print("PASS A03-S04: temporary event privileges removed")
+    print(f"PASS {label}: temporary event privileges removed")
 
 
 def run():
