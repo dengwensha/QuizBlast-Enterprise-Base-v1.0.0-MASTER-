@@ -257,7 +257,11 @@ jobs:
           for value in "$admin" "$migrator" "$runtime" "$operator" "$marker"; do echo "::add-mask::$value"; done
           name="qb-local-install-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           volume="$name-socket"
+          exchange="$name-s14"
+          operator_container="$name-operator"
           cleanup() {
+            docker rm -fv "$operator_container" >/dev/null 2>&1 || true
+            docker volume rm "$exchange" >/dev/null 2>&1 || true
             docker rm -fv "$name" >/dev/null 2>&1 || true
             docker volume rm "$volume" >/dev/null 2>&1 || true
           }
@@ -358,6 +362,37 @@ jobs:
             -e PYTHONPATH=/ci-source:/app -v "$volume:/var/run/postgresql" \
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
             "$image" python /ci-source/ci_tools/test_exact_runtime_event.py
+          # S14: separate networkless operator process; synthetic fixture only.
+          sql -d quizblast_local <<'SQL'
+          GRANT CONNECT ON DATABASE quizblast_local TO qb_local_operator;
+          GRANT USAGE ON SCHEMA public TO qb_local_operator;
+          GRANT SELECT ON public.event_reports, public.event_step_reports, public.event_step_sessions TO qb_local_operator;
+          GRANT UPDATE(expires_at) ON public.event_reports, public.event_step_reports TO qb_local_operator;
+          SQL
+          docker volume create "$exchange" >/dev/null
+          docker run --rm --network none --user 0 -v "$exchange:/s14" "$image" chmod 1777 /s14
+          docker run -d --name "$operator_container" --network none \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
+            -e QB_LOCAL_TEST_OPERATOR_PASSWORD="$operator" \
+            -e PYTHONPATH=/ci-source:/app -v "$volume:/var/run/postgresql" \
+            -v "$exchange:/s14" -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            "$image" python /ci-source/ci_tools/test_exact_event_operator.py operator >/dev/null
+          docker run --rm --network none \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
+            -e QB_LOCAL_TEST_RUNTIME_PASSWORD="$runtime" \
+            -e PYTHONPATH=/ci-source:/app -v "$volume:/var/run/postgresql" \
+            -v "$exchange:/s14" -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            "$image" python /ci-source/ci_tools/test_exact_event_operator.py runtime
+          test "$(docker wait "$operator_container")" = 0
+          docker logs "$operator_container"
+          docker rm -v "$operator_container" >/dev/null
+          docker volume rm "$exchange" >/dev/null
+          sql -d quizblast_local <<'SQL'
+          REVOKE UPDATE(expires_at) ON public.event_reports, public.event_step_reports FROM qb_local_operator;
+          REVOKE SELECT ON public.event_reports, public.event_step_reports, public.event_step_sessions FROM qb_local_operator;
+          REVOKE USAGE ON SCHEMA public FROM qb_local_operator;
+          REVOKE CONNECT ON DATABASE quizblast_local FROM qb_local_operator;
+          SQL
           acl_owner cleanup
 
       - name: Verify synthetic backup and restore in networkless PostgreSQL

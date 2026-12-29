@@ -97,6 +97,15 @@ class EventSessionsAcceptance(unittest.TestCase):
                             main.remaining_seconds, main.question_deadline, main.room_instance_map):
                 mapping.pop(pin, None)
 
+    def extend_report_fixture(self, argv):
+        with patch('sys.argv', argv):
+            extend_report()
+
+    def expire_report_fixture(self, model, identity):
+        with main.db_session() as db:
+            db.get(model, identity).expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            db.commit()
+
     def request(self, method='GET', path='/events', data=None, email=None, anonymous=False):
         headers = {} if anonymous else {'Authorization': 'Bearer ' + self.tokens[email or self.email]}
         if data is not None:
@@ -609,10 +618,7 @@ class EventSessionsAcceptance(unittest.TestCase):
         self.assertNotIn('ranking', quizzes[0])
         self.assertEqual(self.request(path=path+'/program-report', email=self.other)[0], 404)
         self.assertEqual(self.request(path=path+'/program-report', anonymous=True)[0], 401)
-        with main.db_session() as db:
-            report = db.get(main.EventStepReport, a_session['instance_id'])
-            report.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
-            db.commit()
+        self.expire_report_fixture(main.EventStepReport, a_session['instance_id'])
         summary = self.request(path=path+'/program-report')[1]
         self.assertEqual(summary['steps'][1]['quiz_report']['status'], 'expired')
         self.assertIsNone(summary['steps'][1]['quiz_report']['participant_count'])
@@ -678,8 +684,7 @@ class EventSessionsAcceptance(unittest.TestCase):
         extended = datetime.fromisoformat(original_a['expires_at']) + timedelta(days=15)
         command = ['extend_event_report', state['event']['id'], extended.isoformat(),
                    '--step-id', agenda['steps'][0]['step_id']]
-        with patch('sys.argv', command):
-            extend_report()
+        self.extend_report_fixture(command)
         updated = self.request(path=first + '/report')[1]
         self.assertEqual(datetime.fromisoformat(updated['expires_at']), extended)
         self.assertEqual(updated['ranking'], original_a['ranking'])
@@ -687,8 +692,8 @@ class EventSessionsAcceptance(unittest.TestCase):
         self.assertEqual(self.request(path=second + '/report')[1], original_b)
 
         def reject(argv):
-            with patch('sys.argv', argv), self.assertRaises(SystemExit) as failure:
-                extend_report()
+            with self.assertRaises(SystemExit) as failure:
+                self.extend_report_fixture(argv)
             self.assertEqual(failure.exception.code, 2)
 
         reject(command)  # Equal expiry does not extend the report.
@@ -699,9 +704,7 @@ class EventSessionsAcceptance(unittest.TestCase):
         reject([command[0], other_state['event']['id'], *command[2:]])
         self.assertEqual(self.request(path=first + '/report')[1], updated)
         self.assertEqual(self.request(path=second + '/report')[1], original_b)
-        with main.db_session() as db:
-            db.get(main.EventStepReport, a['instance_id']).expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
-            db.commit()
+        self.expire_report_fixture(main.EventStepReport, a['instance_id'])
         reject([*command[:2], (extended + timedelta(days=1)).isoformat(), *command[3:]])
         self.assertEqual(self.request(path=first + '/report')[0], 410)
         self.assertEqual(self.request(path=second + '/report')[1], original_b)
@@ -879,15 +882,12 @@ class EventSessionsAcceptance(unittest.TestCase):
             db.commit()
         self.assertEqual(self.request(path=path + '/report'), (200, report))
         extended = datetime.fromisoformat(report['expires_at']) + timedelta(days=15)
-        with patch('sys.argv', ['extend_event_report', state['event']['id'], extended.isoformat()]):
-            extend_report()
+        self.extend_report_fixture(['extend_event_report', state['event']['id'], extended.isoformat()])
         status, updated = self.request(path=path + '/report')
         self.assertEqual(status, 200)
         self.assertEqual(datetime.fromisoformat(updated['expires_at']), extended)
         self.assertEqual(updated['ranking'], report['ranking'])
-        with main.db_session() as db:
-            db.get(main.EventReport, state['event']['id']).expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
-            db.commit()
+        self.expire_report_fixture(main.EventReport, state['event']['id'])
         self.assertEqual(self.request(path=path + '/report')[0], 410)
         main.purge_closed_room_batches()
         self.assertEqual(self.request(path=path + '/report')[0], 404)
