@@ -549,6 +549,213 @@ def check_catalog_lock_permissions(engine, runtime, identity):
         identity(conn, "qb_local_runtime")
         check_access(conn, active=False)
     print("PASS A03-S03: temporary catalog privileges removed")
+    check_event_session_lock_permissions(engine, runtime, identity)
+
+
+def check_event_session_lock_permissions(engine, runtime, identity):
+    """A03-S04: actual save_game completion, no table-wide link UPDATE.
+
+    Isolated fixture only. created_at and quiz_id are probe columns, not
+    a final grant decision; particularly a step quiz_id write is risky.
+    """
+    from contextlib import ExitStack
+    main_app = sys.modules.get("app.main")
+    require(main_app is not None, "Application model import required")
+    tables = ("quizzes", "event_drafts", "event_game_sessions", "event_step_sessions",
+              "event_reports", "event_step_reports", "game_rooms", "game_players")
+    legacy_event, step_event = "a" * 32, "b" * 32
+    legacy_pin, step_pin = "910001", "910002"
+    legacy_instance, step_instance = "1" * 32, "2" * 32
+    grants = (
+        ("GRANT USAGE ON SCHEMA public TO qb_local_runtime",
+         "REVOKE USAGE ON SCHEMA public FROM qb_local_runtime"),
+        ("GRANT SELECT ON " + ", ".join("public." + t for t in tables) + " TO qb_local_runtime",
+         "REVOKE SELECT ON " + ", ".join("public." + t for t in tables) + " FROM qb_local_runtime"),
+        ("GRANT INSERT ON public.event_reports, public.event_step_reports TO qb_local_runtime",
+         "REVOKE INSERT ON public.event_reports, public.event_step_reports FROM qb_local_runtime"),
+        ("GRANT UPDATE(phase,question_index,answer_stats,remaining_seconds,deadline_epoch) ON public.game_rooms TO qb_local_runtime",
+         "REVOKE UPDATE(phase,question_index,answer_stats,remaining_seconds,deadline_epoch) ON public.game_rooms FROM qb_local_runtime"),
+        ("GRANT UPDATE(score,answered_question_index) ON public.game_players TO qb_local_runtime",
+         "REVOKE UPDATE(score,answered_question_index) ON public.game_players FROM qb_local_runtime"),
+    )
+
+    def check_access(conn, legacy=False, step=False, active=True):
+        for table in tables:
+            flags = conn.execute(text("""
+                SELECT pg_catalog.has_table_privilege(current_user,:t,'SELECT'),
+                       pg_catalog.has_table_privilege(current_user,:t,'INSERT'),
+                       pg_catalog.has_table_privilege(current_user,:t,'UPDATE'),
+                       pg_catalog.has_table_privilege(current_user,:t,'DELETE'),
+                       pg_catalog.has_any_column_privilege(current_user,:t,'UPDATE')
+            """), {"t": "public." + table}).one()
+            column_update = (legacy if table == "event_game_sessions" else
+                             step if table == "event_step_sessions" else
+                             active and table in ("game_rooms", "game_players"))
+            require(tuple(flags) == (active, active and table in ("event_reports", "event_step_reports"),
+                                    False, False, column_update), "Unexpected event table privilege")
+        flags = conn.execute(text("""
+            SELECT pg_catalog.has_any_column_privilege(current_user,'public.event_game_sessions','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','created_at','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','quiz_id','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','instance_id','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','pin','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','event_id','UPDATE'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.event_step_sessions','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','quiz_id','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','instance_id','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','pin','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','event_id','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','step_id','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_game_sessions','created_at','UPDATE WITH GRANT OPTION'),
+                   pg_catalog.has_column_privilege(current_user,'public.event_step_sessions','quiz_id','UPDATE WITH GRANT OPTION')
+        """)).one()
+        require(tuple(flags) == (legacy, legacy, False, False, False, False,
+                                  step, step, False, False, False, False, False, False),
+                "Unexpected link column privilege")
+
+    def check_state(legacy_done, step_done):
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            for event, pin, instance, done, report, key, value in (
+                (legacy_event, legacy_pin, legacy_instance, legacy_done, "event_reports", "event_id", legacy_event),
+                (step_event, step_pin, step_instance, step_done, "event_step_reports", "instance_id", step_instance),
+            ):
+                row = conn.execute(text("""
+                    SELECT phase,question_index,answer_stats FROM public.game_rooms WHERE pin=:pin
+                """), {"pin": pin}).one()
+                require(tuple(row) == (("completed", 1, [1, 0, 0, 0]) if done else ("lobby", 0, [0, 0, 0, 0])),
+                        "Unexpected persisted room state")
+                player = conn.execute(text("""
+                    SELECT score,answered_question_index FROM public.game_players WHERE room_pin=:pin
+                """), {"pin": pin}).one()
+                require(tuple(player) == ((7, 1) if done else (0, None)), "Unexpected persisted player state")
+                reports = conn.execute(text("SELECT event_title,quiz_title,ranking FROM public." + report
+                                            + " WHERE " + key + "=:key"), {"key": value}).all()
+                require(len(reports) == int(done), "Unexpected event report count")
+                if done:
+                    require(tuple(reports[0]) == ("acl-event", "acl-event-quiz", [{"name": "Synthetic", "score": 7}]),
+                            "Unexpected persisted event report")
+                link_table = "event_game_sessions" if pin == legacy_pin else "event_step_sessions"
+                link = conn.execute(text("SELECT pin,instance_id,quiz_id FROM public." + link_table
+                                         + " WHERE event_id=:id"), {"id": event}).one()
+                require(tuple(link) == (pin, instance, -2147483647), "Event link modified")
+
+    def complete(pin, instance, *, legacy=False, step=False, denied=False):
+        with main_app.engine.begin() as conn:
+            identity(conn, "qb_local_runtime")
+            check_access(conn, legacy, step)
+        # Actual completion function, actual DB session and commit.
+        # Patch only synthetic in-memory state, never persistence or SQL.
+        with ExitStack() as stack:
+            for name, value in (
+                ("game_phase", "completed"), ("room_instance_map", instance),
+                ("scores", {"Synthetic": 7}), ("current_question_index", 1),
+                ("answered_players", {"Synthetic"}), ("answer_stats_map", [1, 0, 0, 0]),
+                ("remaining_seconds", None), ("question_deadline", None),
+            ):
+                stack.enter_context(patch.dict(getattr(main_app, name), {pin: value}))
+            try:
+                main_app.save_game(pin)
+            except DBAPIError as error:
+                require(denied and getattr(error.orig, "pgcode", None) == "42501",
+                        "Event completion unexpected SQLSTATE")
+            else:
+                require(not denied, "Event completion privilege denial not reached")
+
+    with runtime.begin() as conn:
+        identity(conn, "qb_local_runtime")
+        check_access(conn, active=False)
+    with engine.begin() as conn:
+        identity(conn, p.ROLE)
+        for table in (*tables, "users", "game_room_identities"):
+            require(conn.execute(text("SELECT count(*) FROM public." + table)).scalar_one() == 0,
+                    "Empty event fixture required")
+        conn.execute(text("INSERT INTO public.users(id,email,password_hash) VALUES (-2147483647,'acl-event@example.invalid','synthetic')"))
+        conn.execute(text("INSERT INTO public.quizzes(id,title,owner_email) VALUES (-2147483647,'acl-event-quiz','acl-event@example.invalid')"))
+        for event, pin, instance in ((legacy_event, legacy_pin, legacy_instance), (step_event, step_pin, step_instance)):
+            args = {"id": event, "pin": pin, "instance": instance}
+            conn.execute(text("""
+                INSERT INTO public.event_drafts(id,owner_id,title,revision,created_at,updated_at)
+                VALUES (:id,-2147483647,'acl-event',1,now(),now())
+            """), args)
+            conn.execute(text("""
+                INSERT INTO public.game_rooms(pin,quiz_id,host_email,phase,question_index,answer_stats)
+                VALUES (:pin,-2147483647,'acl-event@example.invalid','lobby',0,'[0,0,0,0]')
+            """), args)
+            conn.execute(text("INSERT INTO public.game_room_identities(pin,instance_id) VALUES (:pin,:instance)"), args)
+            conn.execute(text("""
+                INSERT INTO public.game_players(room_pin,name,token_hash,score)
+                VALUES (:pin,'Synthetic',repeat('a',64),0)
+            """), args)
+        conn.execute(text("""
+            INSERT INTO public.event_game_sessions(event_id,pin,instance_id,quiz_id,created_at)
+            VALUES (:id,:pin,:instance,-2147483647,now())
+        """), {"id": legacy_event, "pin": legacy_pin, "instance": legacy_instance})
+        conn.execute(text("""
+            INSERT INTO public.event_step_sessions(event_id,step_id,pin,instance_id,quiz_id)
+            VALUES (:id,'00000000-0000-4000-8000-000000000001',:pin,:instance,-2147483647)
+        """), {"id": step_event, "pin": step_pin, "instance": step_instance})
+        for grant, _ in grants:
+            conn.execute(text(grant))
+
+    try:
+        check_state(False, False)
+        complete(legacy_pin, legacy_instance, denied=True)
+        check_state(False, False)
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("GRANT UPDATE(created_at) ON public.event_game_sessions TO qb_local_runtime"))
+        complete(legacy_pin, legacy_instance, legacy=True)
+        check_state(True, False)
+        complete(legacy_pin, legacy_instance, legacy=True)
+        check_state(True, False)
+        # The legacy link is checked before step lookup, even if absent.
+        # With legacy UPDATE alone, step lookup must reject.
+        complete(step_pin, step_instance, legacy=True, denied=True)
+        check_state(True, False)
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("GRANT UPDATE(quiz_id) ON public.event_step_sessions TO qb_local_runtime"))
+        complete(step_pin, step_instance, legacy=True, step=True)
+        check_state(True, True)
+        complete(step_pin, step_instance, legacy=True, step=True)
+        check_state(True, True)
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("REVOKE UPDATE(created_at) ON public.event_game_sessions FROM qb_local_runtime"))
+        complete(step_pin, step_instance, step=True, denied=True)
+        check_state(True, True)
+        print("PASS A03-S04: legacy completion and idempotent report with narrow link UPDATE")
+        print("PASS A03-S04: step completion requires both link lock privileges; absent legacy row still checked")
+        print("PASS A03-S04: denied completions leave reports, room, players and links unchanged")
+    finally:
+        main_app.engine.dispose()
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("REVOKE UPDATE(created_at) ON public.event_game_sessions FROM qb_local_runtime"))
+            conn.execute(text("REVOKE UPDATE(quiz_id) ON public.event_step_sessions FROM qb_local_runtime"))
+            for _, revoke in reversed(grants):
+                conn.execute(text(revoke))
+            for table, key, values in (
+                ("event_step_reports", "instance_id", [step_instance]),
+                ("event_reports", "event_id", [legacy_event]),
+                ("event_step_sessions", "event_id", [step_event]),
+                ("event_game_sessions", "event_id", [legacy_event]),
+                ("game_players", "room_pin", [legacy_pin, step_pin]),
+                ("game_room_identities", "pin", [legacy_pin, step_pin]),
+                ("game_rooms", "pin", [legacy_pin, step_pin]),
+                ("event_drafts", "id", [legacy_event, step_event]),
+                ("quizzes", "id", [-2147483647]),
+                ("users", "id", [-2147483647]),
+            ):
+                for value in values:
+                    conn.execute(text("DELETE FROM public." + table + " WHERE " + key + "=:key"), {"key": value})
+                require(conn.execute(text("SELECT count(*) FROM public." + table)).scalar_one() == 0,
+                        "Synthetic event cleanup incomplete")
+    with runtime.begin() as conn:
+        identity(conn, "qb_local_runtime")
+        check_access(conn, active=False)
+    print("PASS A03-S04: temporary event privileges removed")
 
 
 def run():
