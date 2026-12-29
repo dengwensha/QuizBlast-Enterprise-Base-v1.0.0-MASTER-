@@ -278,6 +278,8 @@ jobs:
           test "$(revision_sql "SELECT count(*) FROM qb_migration.alembic_version")" = 2
           revision_sql "DELETE FROM qb_migration.alembic_version WHERE version_num='0002_test'"
           revision_test valid
+          python -B -m unittest migration_integration.test_synthetic_successor -v
+          revision_test wrong
           unset revision_runtime_password
           cleanup
           trap - EXIT

@@ -1,0 +1,15 @@
+{
+  "contract_id": "QB-SBC-TEST-0002",
+  "baseline_digest": "398f42cfea2c6f0d4e9f11932b3f26ce1fb04c34230b855cbc4ac1a71c11d9ff",
+  "expected_matches": 298,
+  "add_column": {
+    "table_name": "users",
+    "column_name": "qb_revision_probe",
+    "ordinal_position": 4,
+    "data_type": "boolean",
+    "not_null": false,
+    "default_expression": null,
+    "identity_type": "",
+    "generated_type": ""
+  }
+}
