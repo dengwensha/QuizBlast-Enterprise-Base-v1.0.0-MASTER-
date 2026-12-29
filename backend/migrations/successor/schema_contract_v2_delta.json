@@ -1,0 +1,88 @@
+{
+  "contract_id": "QB-SBC-V2",
+  "contract_version": 2,
+  "source_revision": "0001_baseline",
+  "target_revision": "0002_runtime_lock_columns",
+  "baseline_digest": "398f42cfea2c6f0d4e9f11932b3f26ce1fb04c34230b855cbc4ac1a71c11d9ff",
+  "expected_matches": 305,
+  "added_columns": [
+    {
+      "table_name": "event_game_sessions",
+      "column_name": "qb_lock_constant",
+      "ordinal_position": 6,
+      "data_type": "boolean",
+      "not_null": true,
+      "default_expression": "true",
+      "identity_type": "",
+      "generated_type": ""
+    },
+    {
+      "table_name": "event_step_sessions",
+      "column_name": "qb_lock_constant",
+      "ordinal_position": 6,
+      "data_type": "boolean",
+      "not_null": true,
+      "default_expression": "true",
+      "identity_type": "",
+      "generated_type": ""
+    },
+    {
+      "table_name": "published_quiz_sets",
+      "column_name": "qb_lock_constant",
+      "ordinal_position": 15,
+      "data_type": "boolean",
+      "not_null": true,
+      "default_expression": "true",
+      "identity_type": "",
+      "generated_type": ""
+    },
+    {
+      "table_name": "quizzes",
+      "column_name": "qb_lock_constant",
+      "ordinal_position": 4,
+      "data_type": "boolean",
+      "not_null": true,
+      "default_expression": "true",
+      "identity_type": "",
+      "generated_type": ""
+    }
+  ],
+  "added_constraints": [
+    {
+      "table_name": "event_game_sessions",
+      "constraint_name": "ck_event_game_sessions_qb_lock_constant",
+      "constraint_type": "c",
+      "definition": "CHECK ((qb_lock_constant = true))",
+      "validated": true,
+      "deferrable": false,
+      "initially_deferred": false
+    },
+    {
+      "table_name": "event_step_sessions",
+      "constraint_name": "ck_event_step_sessions_qb_lock_constant",
+      "constraint_type": "c",
+      "definition": "CHECK ((qb_lock_constant = true))",
+      "validated": true,
+      "deferrable": false,
+      "initially_deferred": false
+    },
+    {
+      "table_name": "published_quiz_sets",
+      "constraint_name": "ck_published_quiz_sets_qb_lock_constant",
+      "constraint_type": "c",
+      "definition": "CHECK ((qb_lock_constant = true))",
+      "validated": true,
+      "deferrable": false,
+      "initially_deferred": false
+    },
+    {
+      "table_name": "quizzes",
+      "constraint_name": "ck_quizzes_qb_lock_constant",
+      "constraint_type": "c",
+      "definition": "CHECK ((qb_lock_constant = true))",
+      "validated": true,
+      "deferrable": false,
+      "initially_deferred": false
+    }
+  ]
+}
