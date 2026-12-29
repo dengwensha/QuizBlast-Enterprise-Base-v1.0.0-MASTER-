@@ -58,18 +58,46 @@ class ConcurrentMigrationTests(unittest.TestCase):
         self.structure(conn,self.baseline,297)
         self.assertEqual(self.snapshot(conn),snapshot)
 
+    def has_application_locks(self,conn,pid):
+        return conn.execute(text("""
+            SELECT EXISTS(
+                SELECT 1 FROM pg_catalog.pg_locks l
+                JOIN pg_catalog.pg_class c ON c.oid=l.relation
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE l.pid=:pid AND l.locktype='relation' AND l.granted
+                  AND l.database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
+                  AND n.nspname IN ('public','qb_migration')
+            )
+        """),{"pid":pid}).scalar_one()
+
+    def preflight_readonly(self,snapshot):
+        # Read locks must end before trying the advisory lock. Keeping them
+        # in the waiting transaction causes a real DDL/advisory deadlock.
+        with self.engine.begin() as conn:
+            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            self.guard(conn)
+            self.source_preflight(conn,snapshot)
+            pid=conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            self.assertTrue(self.has_application_locks(conn,pid),
+                            "preflight relation-lock evidence missing")
+        # NullPool ends the physical connection as well as the transaction.
+
     def lock_timeout(self,snapshot):
+        self.preflight_readonly(snapshot)
         with self.engine.begin() as holder:
             self.guard(holder)
-            self.source_preflight(holder,snapshot)
             holder_pid=holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            self.assertFalse(self.has_application_locks(holder,holder_pid))
             holder.execute(text(LOCK_SQL))
+            self.source_preflight(holder,snapshot)
             # Different physical session; genuine PostgreSQL lock timeout.
+            self.preflight_readonly(snapshot)
             with self.assertRaises(DBAPIError) as caught:
                 with self.engine.begin() as contender:
                     self.guard(contender)
-                    self.assertNotEqual(contender.execute(text("SELECT pg_backend_pid()")).scalar_one(),holder_pid)
-                    self.source_preflight(contender,snapshot)
+                    contender_pid=contender.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                    self.assertNotEqual(contender_pid,holder_pid)
+                    self.assertFalse(self.has_application_locks(contender,contender_pid))
                     contender.execute(text("SET LOCAL lock_timeout = '250ms'"))
                     contender.execute(text(LOCK_SQL))
                     self.fail("contended lock acquired")
@@ -84,11 +112,13 @@ class ConcurrentMigrationTests(unittest.TestCase):
         return config
 
     def run_contender(self,scripts,snapshot,ready,release,pids,label,attempted):
-        # Each thread opens its own bounded connection. No shared SQLAlchemy Connection.
+        # Finished read-only preflight, then independent lock-first write transaction.
+        self.preflight_readonly(snapshot)
         with self.engine.begin() as conn:
             self.guard(conn)
             pids[label]=conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
-            self.source_preflight(conn,snapshot)
+            self.assertFalse(self.has_application_locks(conn,pids[label]),
+                             "application relation lock before advisory lock")
             if label=="waiter":
                 attempted.set()
             conn.execute(text(LOCK_SQL))
@@ -131,6 +161,9 @@ class ConcurrentMigrationTests(unittest.TestCase):
                                WHERE pid=:waiter AND locktype='advisory' AND NOT granted)
                 """),{"holder":pids["winner"],"waiter":pids["waiter"]}).scalar_one()
                 if present:
+                    self.assertFalse(self.has_application_locks(observer,pids["waiter"]),
+                                     "waiter retains relation locks while blocked")
+                    print("PASS A04-S05-F01: actual blocked waiter holds no application relation lock")
                     return
                 time.sleep(0.05)
         self.fail("actual advisory-lock wait not observed")
