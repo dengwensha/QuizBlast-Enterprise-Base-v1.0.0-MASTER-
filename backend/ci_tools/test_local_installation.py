@@ -390,6 +390,165 @@ def check_import_history_permissions(engine, runtime, identity):
         identity(conn, "qb_local_runtime")
         verify_no_import_access(conn)
     print("PASS A03-S02: temporary import privileges removed before existing CI grants")
+    check_catalog_lock_permissions(engine, runtime, identity)
+
+
+def check_catalog_lock_permissions(engine, runtime, identity):
+    """A03-S03: actual room eligibility and content-copy locking paths.
+
+    Probe columns are temporary and do not authorize production mutation.
+    Both helpers run on the exact restricted fixture role, with rollback.
+    """
+    from sqlalchemy.orm import Session
+    main_app = sys.modules.get("app.main")
+    require(main_app is not None, "Application model import required")
+    quiz_id = -2147483647
+    set_id = -2147483647
+    owner = "acl-catalog@example.invalid"
+    tables = ("quizzes", "published_quiz_sets", "questions")
+
+    def check_access(conn, quiz_update=False, set_update=False, active=True):
+        flags = conn.execute(text("""
+            SELECT pg_catalog.has_table_privilege(current_user,'public.quizzes','SELECT'),
+                   pg_catalog.has_table_privilege(current_user,'public.published_quiz_sets','SELECT'),
+                   pg_catalog.has_table_privilege(current_user,'public.questions','SELECT'),
+                   pg_catalog.has_table_privilege(current_user,'public.quizzes','UPDATE'),
+                   pg_catalog.has_table_privilege(current_user,'public.published_quiz_sets','UPDATE'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.quizzes','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.quizzes','title','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.quizzes','owner_email','UPDATE'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.published_quiz_sets','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.published_quiz_sets','description','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.published_quiz_sets','is_published','UPDATE'),
+                   pg_catalog.has_table_privilege(current_user,'public.quizzes','INSERT'),
+                   pg_catalog.has_table_privilege(current_user,'public.questions','INSERT'),
+                   pg_catalog.has_sequence_privilege(current_user,'public.quizzes_id_seq','USAGE'),
+                   pg_catalog.has_sequence_privilege(current_user,'public.questions_id_seq','USAGE')
+        """)).one()
+        expected = (active, active, active, False, False, quiz_update, quiz_update,
+                    False, set_update, set_update, False, active, active, active, active)
+        require(tuple(flags) == expected, "Unexpected catalog probe ACL")
+
+    def room_lock(db):
+        quiz = main_app.room_builder.lock_quiz(db, quiz_id, owner, require_questions=True)
+        require(quiz.id == quiz_id and quiz.owner_email is None, "Unexpected locked quiz")
+
+    def copy_set(db):
+        result = main_app.copy_published_set(
+            db, set_id, owner, main_app.Quiz, main_app.Question, main_app.PublishedQuizSet)
+        require(result["id"] > 0 and result["question_count"] == 1,
+                "Catalog copy result mismatch")
+        copy = db.get(main_app.Quiz, result["id"])
+        require(copy.owner_email == owner and len(copy.questions) == 1,
+                "Catalog copy data mismatch")
+
+    def probe(action, *, quiz_update=False, set_update=False, expect_denied=False):
+        with Session(runtime, autoflush=False) as db:
+            try:
+                conn = db.connection()
+                identity(conn, "qb_local_runtime")
+                check_access(conn, quiz_update, set_update)
+                try:
+                    action(db)
+                except DBAPIError as error:
+                    require(expect_denied and getattr(error.orig, "pgcode", None) == "42501",
+                            "Catalog probe unexpected SQLSTATE")
+                else:
+                    require(not expect_denied, "Catalog privilege denial not reached")
+            finally:
+                db.rollback()
+
+    grants = (
+        ("GRANT USAGE ON SCHEMA public TO qb_local_runtime",
+         "REVOKE USAGE ON SCHEMA public FROM qb_local_runtime"),
+        ("GRANT SELECT ON public.quizzes, public.published_quiz_sets, public.questions TO qb_local_runtime",
+         "REVOKE SELECT ON public.quizzes, public.published_quiz_sets, public.questions FROM qb_local_runtime"),
+        ("GRANT INSERT ON public.quizzes, public.questions TO qb_local_runtime",
+         "REVOKE INSERT ON public.quizzes, public.questions FROM qb_local_runtime"),
+        ("GRANT USAGE ON SEQUENCE public.quizzes_id_seq, public.questions_id_seq TO qb_local_runtime",
+         "REVOKE USAGE ON SEQUENCE public.quizzes_id_seq, public.questions_id_seq FROM qb_local_runtime"),
+    )
+    with runtime.begin() as conn:
+        identity(conn, "qb_local_runtime")
+        check_access(conn, active=False)
+    with engine.begin() as conn:
+        identity(conn, p.ROLE)
+        for table in tables:
+            require(conn.execute(text("SELECT count(*) FROM public." + table)).scalar_one() == 0,
+                    "Empty catalog fixture required")
+        conn.execute(text("INSERT INTO public.quizzes(id,title) VALUES (-2147483647,'acl-catalog')"))
+        conn.execute(text("""
+            INSERT INTO public.published_quiz_sets(id,quiz_id,slug,description,topic,audience,difficulty,version,is_published)
+            VALUES (-2147483647,-2147483647,'acl-catalog','synthetic','test','test','easy',1,true)
+        """))
+        conn.execute(text("""
+            INSERT INTO public.questions(id,quiz_id,question,option1,option2,option3,option4,correct,time)
+            VALUES (-2147483647,-2147483647,'Synthetic catalog question','A','B','C','D',0,15)
+        """))
+        for grant, _ in grants:
+            conn.execute(text(grant))
+    try:
+        # Actual room_builder includes a published-set EXISTS subquery.
+        # Prove both source records are visible before expecting lock denial.
+        with runtime.begin() as conn:
+            identity(conn, "qb_local_runtime")
+            require(conn.execute(text("""
+                SELECT count(*) FROM public.quizzes q
+                JOIN public.published_quiz_sets p ON p.quiz_id=q.id
+                JOIN public.questions s ON s.quiz_id=q.id
+                WHERE q.id=-2147483647 AND p.is_published AND q.owner_email IS NULL
+            """)).scalar_one() == 1, "Published fixture not visible")
+        probe(room_lock, expect_denied=True)
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("GRANT UPDATE(title) ON public.quizzes TO qb_local_runtime"))
+        probe(room_lock, quiz_update=True)
+        # The catalog join locks PublishedQuizSet only (FOR UPDATE OF).
+        # Having UPDATE on quizzes does not satisfy that lock requirement.
+        probe(copy_set, quiz_update=True, expect_denied=True)
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("REVOKE UPDATE(title) ON public.quizzes FROM qb_local_runtime"))
+            conn.execute(text("GRANT UPDATE(description) ON public.published_quiz_sets TO qb_local_runtime"))
+        probe(copy_set, set_update=True)
+        probe(room_lock, set_update=True, expect_denied=True)
+        probe(lambda db: db.execute(text("""
+            UPDATE public.published_quiz_sets SET is_published=false WHERE id=-2147483647
+        """)), set_update=True, expect_denied=True)
+        # Explicitly test that the probe column can actually be changed; a
+        # column grant is not a read-only lock permission. Rollback afterwards.
+        def description_write(db):
+            require(db.execute(text("""
+                UPDATE public.published_quiz_sets SET description='changed'
+                WHERE id=-2147483647 RETURNING description
+            """)).scalar_one() == "changed", "Column write proof failed")
+        probe(description_write, set_update=True)
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            require(conn.execute(text("SELECT count(*) FROM public.quizzes")).scalar_one() == 1
+                    and conn.execute(text("SELECT count(*) FROM public.questions")).scalar_one() == 1
+                    and tuple(conn.execute(text("""
+                        SELECT description,is_published FROM public.published_quiz_sets
+                        WHERE id=-2147483647
+                    """)).one()) == ("synthetic", True),
+                    "Catalog copy or write rollback incomplete")
+        print("PASS A03-S03: real RoomBuilder lock requires quizzes UPDATE only")
+        print("PASS A03-S03: real catalog copy locks published set only; clone rolled back")
+        print("PASS A03-S03: published is_published write denied 42501; probe description write rolled back")
+    finally:
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("REVOKE UPDATE(title) ON public.quizzes FROM qb_local_runtime"))
+            conn.execute(text("REVOKE UPDATE(description) ON public.published_quiz_sets FROM qb_local_runtime"))
+            for _, revoke in reversed(grants):
+                conn.execute(text(revoke))
+            for table in ("questions", "published_quiz_sets", "quizzes"):
+                require(conn.execute(text("DELETE FROM public." + table + " WHERE id=-2147483647")).rowcount == 1,
+                        "Catalog fixture cleanup failed")
+    with runtime.begin() as conn:
+        identity(conn, "qb_local_runtime")
+        check_access(conn, active=False)
+    print("PASS A03-S03: temporary catalog privileges removed")
 
 
 def run():
