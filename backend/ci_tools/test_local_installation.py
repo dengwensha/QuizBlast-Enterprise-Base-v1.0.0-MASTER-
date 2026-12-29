@@ -491,6 +491,153 @@ def check_fixed_lock_column(engine, runtime, identity, table):
     print("PASS A03-S05: " + table + " temporary column and grant removed")
 
 
+def check_operator_report_permissions(engine, runtime, identity, legacy_event, step_instance, step_event):
+    """A03-S07: distinct disposable login and real operator CLI SQL paths.
+
+    Patch the existing CLI session factory only; production credential
+    configuration is not being changed or accepted by this proof.
+    """
+    from contextlib import redirect_stdout, redirect_stderr
+    from datetime import timedelta
+    from io import StringIO
+    from sqlalchemy.orm import sessionmaker
+    from app.services import extend_event_report
+    from app.services.event_store import report_utc
+
+    role = "qb_local_operator"
+    password = os.environ["QB_LOCAL_TEST_OPERATOR_PASSWORD"]
+    require(password and password not in (runtime.url.password, engine.url.password),
+            "Distinct disposable operator password required")
+    operator = create_engine(runtime.url.set(username=role, password=password),
+                             poolclass=NullPool, hide_parameters=True)
+    reports = ("event_reports", "event_step_reports")
+    read_tables = (*reports, "event_step_sessions")
+    grant_pairs = (
+        ("GRANT USAGE ON SCHEMA public TO " + role, "REVOKE USAGE ON SCHEMA public FROM " + role),
+        ("GRANT SELECT ON " + ", ".join("public." + t for t in read_tables) + " TO " + role,
+         "REVOKE SELECT ON " + ", ".join("public." + t for t in read_tables) + " FROM " + role),
+        ("GRANT UPDATE(expires_at) ON public.event_reports TO " + role,
+         "REVOKE UPDATE(expires_at) ON public.event_reports FROM " + role),
+        ("GRANT UPDATE(expires_at) ON public.event_step_reports TO " + role,
+         "REVOKE UPDATE(expires_at) ON public.event_step_reports FROM " + role),
+    )
+
+    def verify_access(active):
+        with operator.begin() as conn:
+            identity(conn, role)
+            rows = conn.execute(text("""
+                SELECT c.relname,
+                       pg_catalog.has_table_privilege(current_user,c.oid,'SELECT'),
+                       pg_catalog.has_any_column_privilege(current_user,c.oid,'INSERT'),
+                       pg_catalog.has_table_privilege(current_user,c.oid,'UPDATE'),
+                       pg_catalog.has_table_privilege(current_user,c.oid,'DELETE'),
+                       pg_catalog.has_any_column_privilege(current_user,c.oid,'UPDATE')
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='public' AND c.relkind IN ('r','p')
+            """)).all()
+            require(set(read_tables).issubset({row[0] for row in rows}), "Missing operator tables")
+            for table, read, insert, update, delete, column_update in rows:
+                require((read, insert, update, delete, column_update) ==
+                        (active and table in read_tables, False, False, False,
+                         active and table in reports), "Unexpected operator table ACL: " + table)
+            columns = conn.execute(text("""
+                SELECT c.relname,a.attname,
+                       pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,'UPDATE'),
+                       pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,'UPDATE WITH GRANT OPTION')
+                FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='public' AND c.relkind IN ('r','p')
+                  AND a.attnum>0 AND NOT a.attisdropped
+            """)).all()
+            for table, name, allowed, grantable in columns:
+                require(allowed == (active and table in reports and name == "expires_at")
+                        and not grantable, "Unexpected operator column ACL: " + table + "." + name)
+
+    def deny(db_engine, user, sql):
+        with db_engine.connect() as conn:
+            tx = conn.begin()
+            try:
+                identity(conn, user)
+                try:
+                    conn.execute(text(sql))
+                except DBAPIError as error:
+                    require(getattr(error.orig, "pgcode", None) == "42501",
+                            "Unexpected operator probe SQLSTATE")
+                else:
+                    raise AssertionError("Operator boundary denial not reached")
+            finally:
+                tx.rollback()
+
+    def expiries():
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            return (
+                report_utc(conn.execute(text("SELECT expires_at FROM public.event_reports WHERE event_id=:id"),
+                                        {"id": legacy_event}).scalar_one()),
+                report_utc(conn.execute(text("SELECT expires_at FROM public.event_step_reports WHERE instance_id=:id"),
+                                        {"id": step_instance}).scalar_one()),
+            )
+
+    def invoke(event_id, expiry, step=False, rejected=False):
+        argv = ["extend_event_report", event_id, expiry.isoformat()]
+        if step:
+            argv.extend(["--step-id", "00000000-0000-4000-8000-000000000001"])
+        with patch.object(sys.modules["app.main"], "SessionLocal", sessionmaker(bind=operator)), \
+                patch.object(sys, "argv", argv), redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()):
+            try:
+                extend_event_report.main()
+            except SystemExit as error:
+                require(rejected and error.code == 2, "Unexpected operator CLI rejection")
+            else:
+                require(not rejected and output.getvalue().strip() == expiry.isoformat(),
+                        "Unexpected operator CLI result")
+
+    try:
+        verify_access(False)
+        before = expiries()
+        for table in reports:
+            deny(runtime, "qb_local_runtime", f"UPDATE public.{table} SET expires_at=expires_at")
+        deny(runtime, "qb_local_runtime", "SET ROLE qb_local_operator")
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            for grant, _ in grant_pairs:
+                conn.execute(text(grant))
+        verify_access(True)
+        deny(operator, role, "SET ROLE qb_local_migrator")
+        deny(operator, role, "SET ROLE qb_local_runtime")
+        deny(operator, role, "SELECT count(*) FROM public.users")
+        deny(operator, role, "CREATE TABLE public.qb_operator_denied(id integer)")
+        for table in reports:
+            deny(operator, role, f"UPDATE public.{table} SET event_title=event_title")
+            deny(operator, role, f"DELETE FROM public.{table}")
+        deny(operator, role, "UPDATE public.event_step_sessions SET quiz_id=quiz_id")
+        require(expiries() == before, "Denied operation changed report expiration")
+        legacy_new = before[0] + timedelta(days=1)
+        step_new = before[1] + timedelta(days=2)
+        invoke(legacy_event, legacy_new)
+        require(expiries() == (legacy_new, before[1]), "Legacy operator extension mismatch")
+        invoke(step_event, step_new, step=True)
+        require(expiries() == (legacy_new, step_new), "Step operator extension mismatch")
+        invoke(legacy_event, legacy_new, rejected=True)
+        invoke(step_event, before[1], step=True, rejected=True)
+        require(expiries() == (legacy_new, step_new), "Rejected expiry changed stored report")
+        print("PASS A03-S07: separate operator login; runtime expiry and role assumption denied 42501")
+        print("PASS A03-S07: actual legacy and step CLI extensions; invalid expiry rejected without mutation")
+        print("PASS A03-S07: operator effective UPDATE restricted to two expiry columns; other writes and persistent DDL denied")
+    finally:
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            for _, revoke in reversed(grant_pairs):
+                conn.execute(text(revoke))
+        try:
+            verify_access(False)
+        finally:
+            operator.dispose()
+    print("PASS A03-S07: disposable operator grants removed")
+
+
 def check_fixed_lock_application_paths(engine, runtime, identity):
     """A03-S06: repeat actual application pathways with the S05 column only.
 
@@ -895,6 +1042,9 @@ def check_event_session_lock_permissions(engine, runtime, identity, *, fixed=Fal
         print(f"PASS {label}: legacy completion and idempotent report with narrow link UPDATE")
         print(f"PASS {label}: step completion requires both link lock privileges; absent legacy row still checked")
         print(f"PASS {label}: denied completions leave reports, room, players and links unchanged")
+        if fixed:
+            check_operator_report_permissions(engine, runtime, identity, legacy_event, step_instance, step_event)
+            check_state(True, True)
         if not fixed:
             with engine.begin() as conn:
                 identity(conn, p.ROLE)

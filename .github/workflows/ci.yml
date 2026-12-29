@@ -252,8 +252,9 @@ jobs:
           admin="$(python -c 'import secrets; print(secrets.token_hex(32))')"
           migrator="$(python -c 'import secrets; print(secrets.token_hex(32))')"
           runtime="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          operator="$(python -c 'import secrets; print(secrets.token_hex(32))')"
           marker="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-          for value in "$admin" "$migrator" "$runtime" "$marker"; do echo "::add-mask::$value"; done
+          for value in "$admin" "$migrator" "$runtime" "$operator" "$marker"; do echo "::add-mask::$value"; done
           name="qb-local-install-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           volume="$name-socket"
           cleanup() {
@@ -274,6 +275,7 @@ jobs:
           sql -d postgres <<SQL
           CREATE ROLE qb_local_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$migrator';
           CREATE ROLE qb_local_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$runtime';
+          CREATE ROLE qb_local_operator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$operator';
           CREATE DATABASE quizblast_local OWNER qb_local_migrator;
           COMMENT ON DATABASE quizblast_local IS 'qb-local-provision:$marker';
           SQL
@@ -285,7 +287,7 @@ jobs:
           docker run --rm --network none \
             -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
             -e QB_LOCAL_MARKER="$marker" -e QB_LOCAL_MIGRATOR_PASSWORD="$migrator" \
-            -e QB_LOCAL_TEST_RUNTIME_PASSWORD="$runtime" -e PYTHONPATH=/ci-source:/app \
+            -e QB_LOCAL_TEST_RUNTIME_PASSWORD="$runtime" -e QB_LOCAL_TEST_OPERATOR_PASSWORD="$operator" -e PYTHONPATH=/ci-source:/app \
             -v "$volume:/var/run/postgresql" \
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
             "$image" python /ci-source/ci_tools/test_local_installation.py
