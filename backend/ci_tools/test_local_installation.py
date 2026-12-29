@@ -193,6 +193,131 @@ def check_column_and_sequence_privileges(engine, runtime):
     print("PASS A03-S01: temporary probe privileges removed before existing CI grants")
     check_import_history_permissions(engine, runtime, identity)
     check_fixed_lock_application_paths(engine, runtime, identity)
+    check_candidate_effective_acl(engine, runtime, identity)
+
+
+def check_candidate_effective_acl(engine, runtime, identity):
+    """A03-S09: exact candidate grants, independent catalog fault probes."""
+    from ci_tools.runtime_acl_candidate import (
+        ACLMismatch, LOCK_COLUMN, LOCK_TABLES, SEQUENCES, TABLE_POLICY,
+        expected_columns, verify_effective_acl,
+    )
+
+    role = "qb_local_runtime"
+    kwargs = dict(database=p.DATABASE, role=role, owner=p.ROLE, installed_marker=p.INSTALLED_MARKER)
+
+    def verify():
+        return verify_effective_acl(runtime, **kwargs)
+
+    grants = [
+        ("GRANT CONNECT ON DATABASE quizblast_local TO " + role,
+         "REVOKE CONNECT ON DATABASE quizblast_local FROM " + role),
+        ("GRANT USAGE ON SCHEMA public TO " + role, "REVOKE USAGE ON SCHEMA public FROM " + role),
+    ]
+    for table, (delete, update) in TABLE_POLICY.items():
+        privilege = "SELECT, INSERT" + (", DELETE" if delete else "")
+        grants.append((f"GRANT {privilege} ON public.{table} TO {role}",
+                       f"REVOKE {privilege} ON public.{table} FROM {role}"))
+        if update:
+            columns = ",".join(update)
+            grants.append((f"GRANT UPDATE({columns}) ON public.{table} TO {role}",
+                           f"REVOKE UPDATE({columns}) ON public.{table} FROM {role}"))
+    for sequence in sorted(SEQUENCES):
+        grants.append((f"GRANT USAGE ON SEQUENCE public.{sequence} TO {role}",
+                       f"REVOKE USAGE ON SEQUENCE public.{sequence} FROM {role}"))
+
+    with engine.begin() as conn:
+        identity(conn, p.ROLE)
+        conn.execute(text("REVOKE CREATE, TEMPORARY ON DATABASE quizblast_local FROM PUBLIC"))
+        conn.execute(text("REVOKE CREATE ON SCHEMA public FROM PUBLIC"))
+        for table in sorted(LOCK_TABLES):
+            conn.execute(text(f"ALTER TABLE public.{table} ADD COLUMN {LOCK_COLUMN} "
+                              f"boolean NOT NULL DEFAULT true CHECK ({LOCK_COLUMN} = true)"))
+        for grant, _ in grants:
+            conn.execute(text(grant))
+
+    def fault(add, restore, expected):
+        # Independent negative mutations; validator only reads and may not fix
+        # the injected defect. Re-run against the same defect before restoration.
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text(add))
+        try:
+            for _ in range(2):
+                try:
+                    verify()
+                except ACLMismatch as error:
+                    require(str(error) == expected, "Wrong ACL mismatch: " + str(error))
+                else:
+                    raise AssertionError("ACL drift passed: " + expected)
+        finally:
+            with engine.begin() as conn:
+                identity(conn, p.ROLE)
+                conn.execute(text(restore))
+        require(verify() == (25, len(expected_columns()), 5), "ACL drift restoration failed")
+        print("PASS A03-S09: rejected " + expected)
+
+    try:
+        require(verify() == (25, len(expected_columns()), 5), "Exact ACL candidate rejected")
+        print("PASS A03-S09: exact candidate; 25 tables, all columns, 5 sequences")
+        for add, restore, reason in (
+            ("REVOKE SELECT ON public.users FROM qb_local_runtime",
+             "GRANT SELECT ON public.users TO qb_local_runtime", "table ACL: users"),
+            ("GRANT UPDATE ON public.users TO qb_local_runtime",
+             "REVOKE UPDATE ON public.users FROM qb_local_runtime", "table ACL: users"),
+            ("GRANT UPDATE(title) ON public.quizzes TO PUBLIC",
+             "REVOKE UPDATE(title) ON public.quizzes FROM PUBLIC", "column ACL: quizzes.title"),
+            ("GRANT UPDATE(qb_acl_lock_probe) ON public.quizzes TO qb_local_runtime WITH GRANT OPTION",
+             "REVOKE GRANT OPTION FOR UPDATE(qb_acl_lock_probe) ON public.quizzes FROM qb_local_runtime",
+             "column ACL: quizzes.qb_acl_lock_probe"),
+            ("REVOKE USAGE ON SEQUENCE public.users_id_seq FROM qb_local_runtime",
+             "GRANT USAGE ON SEQUENCE public.users_id_seq TO qb_local_runtime", "sequence ACL: users_id_seq"),
+            ("GRANT SELECT ON SEQUENCE public.users_id_seq TO qb_local_runtime",
+             "REVOKE SELECT ON SEQUENCE public.users_id_seq FROM qb_local_runtime", "sequence ACL: users_id_seq"),
+            ("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO qb_local_runtime",
+             "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT ON TABLES FROM qb_local_runtime",
+             "unexpected default ACL"),
+            ("CREATE TABLE public.qb_acl_unexpected(id integer)",
+             "DROP TABLE public.qb_acl_unexpected", "unexpected or missing public relation"),
+            ("GRANT CREATE ON SCHEMA public TO qb_local_runtime",
+             "REVOKE CREATE ON SCHEMA public FROM qb_local_runtime", "role or target identity"),
+            ("GRANT TEMPORARY ON DATABASE quizblast_local TO qb_local_runtime",
+             "REVOKE TEMPORARY ON DATABASE quizblast_local FROM qb_local_runtime", "role or target identity"),
+        ):
+            fault(add, restore, reason)
+    finally:
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            for _, revoke in reversed(grants):
+                conn.execute(text(revoke))
+            for table in sorted(LOCK_TABLES):
+                conn.execute(text(f"ALTER TABLE public.{table} DROP COLUMN {LOCK_COLUMN}"))
+    result = validate(load_contract(), inspect_schema(engine))
+    require(result.passed and result.matched == 297, "S09 baseline cleanup mismatch")
+    with runtime.begin() as conn:
+        identity(conn, role)
+        require(not conn.execute(text("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='public' AND c.relkind='r'
+                  AND (pg_catalog.has_any_column_privilege(current_user,c.oid,'SELECT')
+                       OR pg_catalog.has_any_column_privilege(current_user,c.oid,'INSERT')
+                       OR pg_catalog.has_any_column_privilege(current_user,c.oid,'UPDATE')
+                       OR pg_catalog.has_table_privilege(current_user,c.oid,'DELETE'))
+            )
+        """)).scalar_one(), "Candidate ACL cleanup retained table grants")
+        require(not conn.execute(text("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='public' AND c.relkind='S'
+                  AND (pg_catalog.has_sequence_privilege(current_user,c.oid,'USAGE')
+                       OR pg_catalog.has_sequence_privilege(current_user,c.oid,'SELECT')
+                       OR pg_catalog.has_sequence_privilege(current_user,c.oid,'UPDATE'))
+            )
+        """)).scalar_one(), "Candidate ACL cleanup retained sequence grants")
+    print("PASS A03-S09: candidate grants and columns removed; strict baseline 297/297")
 
 
 def check_import_history_permissions(engine, runtime, identity):
