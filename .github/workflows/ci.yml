@@ -402,6 +402,7 @@ jobs:
       - name: Run backend regression modules
         shell: bash
         run: |
+          set -euo pipefail
           modules=(
             app.tests.test_poll_definitions
             app.tests.test_poll_registration
@@ -438,8 +439,32 @@ jobs:
           for module in "${modules[@]}"; do
             echo "RUN — $module"
 
-            docker compose run --rm --no-deps backend \
-              python -m "$module"
+            if [ "$module" = app.tests.test_event_sessions ]; then
+              # Only this disposable regression process receives the operator secret.
+              operator_password="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+              echo "::add-mask::$operator_password"
+              operator_admin() {
+                docker compose run --rm --no-deps -T \
+                  -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e QB_CI_PROVISION_MARKER \
+                  -e QB_CI_RUNTIME_PASSWORD -e QB_CI_OPERATOR_PASSWORD="$operator_password" \
+                  -e DATABASE_URL="postgresql://quizblast:$QB_DB_PASSWORD@postgres:5432/quizblast" \
+                  -e PYTHONPATH=/ci-source:/app \
+                  -v "${{ github.workspace }}/backend:/ci-source:ro" \
+                  backend python /ci-source/ci_tools/restricted_runtime.py "$1"
+              }
+              operator_admin operator-setup
+              trap 'operator_admin operator-cleanup' EXIT
+              docker compose run --rm --no-deps -T \
+                -e QB_OPERATOR_DATABASE_ROLE=qb_ci_operator \
+                -e QB_OPERATOR_DATABASE_URL="postgresql://qb_ci_operator:$operator_password@postgres:5432/quizblast" \
+                backend python -m "$module"
+              operator_admin operator-cleanup
+              trap - EXIT
+              unset operator_password
+            else
+              docker compose run --rm --no-deps backend \
+                python -m "$module"
+            fi
           done
 
       - name: Verify Quiz load harness exit contract
