@@ -291,6 +291,52 @@ jobs:
             -v "$volume:/var/run/postgresql" \
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
             "$image" python /ci-source/ci_tools/test_local_installation.py
+          # S10: administer faults only through this newly created socket container.
+          # Validator subprocesses receive no admin or migrator credential.
+          acl_owner() {
+            docker run --rm --network none \
+              -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
+              -e QB_LOCAL_MARKER="$marker" -e QB_LOCAL_MIGRATOR_PASSWORD="$migrator" \
+              -e PYTHONPATH=/ci-source:/app -v "$volume:/var/run/postgresql" \
+              -v "${{ github.workspace }}/backend:/ci-source:ro" \
+              "$image" python /ci-source/ci_tools/test_acl_identity_boundaries.py "$1"
+          }
+          acl_runtime() {
+            docker run --rm --network none \
+              -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
+              -e QB_LOCAL_TEST_RUNTIME_PASSWORD="$runtime" \
+              -e PYTHONPATH=/ci-source:/app -v "$volume:/var/run/postgresql" \
+              -v "${{ github.workspace }}/backend:/ci-source:ro" \
+              "$image" python /ci-source/ci_tools/test_acl_identity_boundaries.py "$1"
+          }
+          test "$(sql -d quizblast_local -Atc "SELECT current_user='postgres' AND session_user='postgres' AND current_database()='quizblast_local' AND inet_server_addr() IS NULL AND current_setting('server_version_num')::int/10000=16 AND pg_catalog.shobj_description(d.oid,'pg_database')='qb-local-installed:0001_baseline' AND pg_catalog.pg_get_userbyid(d.datdba)='qb_local_migrator' FROM pg_catalog.pg_database d WHERE d.datname=current_database()")" = t
+          acl_owner setup
+          acl_runtime valid
+          sql -d quizblast_local <<'SQL'
+          CREATE ROLE qb_local_acl_parent NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          GRANT UPDATE(title) ON public.quizzes TO qb_local_acl_parent;
+          GRANT qb_local_acl_parent TO qb_local_runtime;
+          SQL
+          acl_runtime membership
+          sql -d quizblast_local <<'SQL'
+          REVOKE qb_local_acl_parent FROM qb_local_runtime;
+          REVOKE UPDATE(title) ON public.quizzes FROM qb_local_acl_parent;
+          DROP ROLE qb_local_acl_parent;
+          SQL
+          acl_runtime valid
+          sql -d quizblast_local -c 'ALTER TABLE public.users OWNER TO qb_local_runtime'
+          acl_runtime ownership
+          sql -d quizblast_local <<'SQL'
+          ALTER TABLE public.users OWNER TO qb_local_migrator;
+          GRANT SELECT, INSERT ON public.users TO qb_local_runtime;
+          GRANT USAGE ON SEQUENCE public.users_id_seq TO qb_local_runtime;
+          SQL
+          acl_runtime valid
+          sql -d quizblast_local -c 'ALTER ROLE qb_local_runtime CREATEDB'
+          acl_runtime elevated
+          sql -d quizblast_local -c 'ALTER ROLE qb_local_runtime NOCREATEDB'
+          acl_runtime valid
+          acl_owner cleanup
 
       - name: Verify synthetic backup and restore in networkless PostgreSQL
         shell: bash
