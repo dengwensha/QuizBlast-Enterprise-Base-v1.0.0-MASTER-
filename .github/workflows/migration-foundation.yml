@@ -303,6 +303,8 @@ jobs:
           test "$source_hash" = "$(python -B -m migration_integration.test_existing_adoption source-hash | sed -n 's/^SOURCE_SHA256=//p')"
           test "$checksum" = "$(sha256sum "$archive" | cut -d ' ' -f 1)"
           echo "PASS A04-S04: source fingerprint and archive checksum unchanged after copy adoption"
+          python -B -m unittest migration_integration.test_concurrent_revision -v
+          test "$source_hash" = "$(python -B -m migration_integration.test_existing_adoption source-hash | sed -n 's/^SOURCE_SHA256=//p')"
           cleanup
           trap - EXIT
           test -z "$(docker ps -aq --filter "name=^/${name}$")"
