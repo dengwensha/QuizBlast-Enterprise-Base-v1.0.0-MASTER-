@@ -19,6 +19,180 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def check_column_and_sequence_privileges(engine, runtime):
+    """A03-S01: real PostgreSQL privilege semantics on this CI fixture only.
+
+    The existing test role is deliberately not the integrated NOLOGIN role.
+    The title grant is a disposable probe, not a product lock-column decision.
+    """
+    def identity(conn, role):
+        conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+        conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+        row = conn.execute(text("""
+            SELECT current_database(), current_user, session_user,
+                   current_setting('server_version_num')::integer,
+                   pg_catalog.inet_server_addr() IS NULL
+                       AND pg_catalog.inet_client_addr() IS NULL,
+                   pg_catalog.shobj_description(d.oid, 'pg_database'),
+                   r.rolsuper, r.rolcreatedb, r.rolcreaterole,
+                   r.rolreplication, r.rolbypassrls,
+                   d.datdba = (SELECT oid FROM pg_catalog.pg_roles
+                                WHERE rolname='qb_local_migrator'),
+                   NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+                               WHERE m.member=r.oid)
+            FROM pg_catalog.pg_database d
+            JOIN pg_catalog.pg_roles r ON r.rolname=current_user
+            WHERE d.datname=current_database()
+        """)).one()
+        require(tuple(row[:3]) == (p.DATABASE, role, role)
+                and row[3] // 10000 == 16 and row[4] is True
+                and row[5] == p.INSTALLED_MARKER
+                and tuple(row[6:11]) == (False,) * 5
+                and tuple(row[11:]) == (True, True),
+                "Privilege fixture identity mismatch")
+
+    def denied(sql, params=None):
+        with runtime.connect() as conn:
+            tx = conn.begin()
+            try:
+                identity(conn, "qb_local_runtime")
+                try:
+                    conn.execute(text(sql), params or {})
+                except DBAPIError as error:
+                    require(getattr(error.orig, "pgcode", None) == "42501",
+                            "Privilege probe wrong SQLSTATE")
+                else:
+                    raise AssertionError("Privilege denial unexpectedly succeeded")
+            finally:
+                tx.rollback()
+
+    def verify_catalog(conn, expected_title):
+        # Each individual privilege is checked; comma lists mean OR in PG.
+        flags = conn.execute(text("""
+            SELECT pg_catalog.has_table_privilege(current_user,'public.quizzes','SELECT'),
+                   pg_catalog.has_table_privilege(current_user,'public.quizzes','UPDATE'),
+                   pg_catalog.has_any_column_privilege(current_user,'public.quizzes','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.quizzes','title','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.quizzes','title','UPDATE WITH GRANT OPTION'),
+                   pg_catalog.has_column_privilege(current_user,'public.quizzes','owner_email','UPDATE'),
+                   pg_catalog.has_column_privilege(current_user,'public.quizzes','id','UPDATE'),
+                   pg_catalog.has_sequence_privilege(current_user,'public.users_id_seq','USAGE'),
+                   pg_catalog.has_sequence_privilege(current_user,'public.users_id_seq','SELECT'),
+                   pg_catalog.has_sequence_privilege(current_user,'public.users_id_seq','UPDATE'),
+                   pg_catalog.has_sequence_privilege(current_user,'public.users_id_seq','USAGE WITH GRANT OPTION')
+        """)).one()
+        require(tuple(flags) == (True, False, expected_title, expected_title,
+                                  False, False, False, True, False, False, False),
+                "Unexpected effective privilege set")
+
+    def verify_no_probe_access():
+        with runtime.begin() as conn:
+            identity(conn, "qb_local_runtime")
+            remaining = conn.execute(text("""
+                SELECT pg_catalog.has_any_column_privilege(current_user,'public.quizzes','SELECT'),
+                       pg_catalog.has_any_column_privilege(current_user,'public.quizzes','UPDATE'),
+                       pg_catalog.has_any_column_privilege(current_user,'public.users','SELECT'),
+                       pg_catalog.has_any_column_privilege(current_user,'public.users','INSERT'),
+                       pg_catalog.has_sequence_privilege(current_user,'public.users_id_seq','USAGE')
+            """)).one()
+            require(tuple(remaining) == (False,) * 5, "Unexpected probe privileges")
+
+    verify_no_probe_access()
+    with engine.begin() as conn:
+        identity(conn, p.ROLE)
+        require(conn.execute(text("SELECT count(*) FROM public.quizzes")).scalar_one() == 0
+                and conn.execute(text("SELECT count(*) FROM public.users")).scalar_one() == 0,
+                "Empty synthetic fixture required")
+        conn.execute(text("INSERT INTO public.quizzes(id,title) VALUES (-2147483647,'acl-probe')"))
+        conn.execute(text("GRANT USAGE ON SCHEMA public TO qb_local_runtime"))
+        conn.execute(text("GRANT SELECT ON public.quizzes TO qb_local_runtime"))
+        conn.execute(text("GRANT SELECT, INSERT ON public.users TO qb_local_runtime"))
+        conn.execute(text("GRANT USAGE ON SEQUENCE public.users_id_seq TO qb_local_runtime"))
+    try:
+        # Existing positive row proves that the negative locks are meaningful.
+        with runtime.begin() as conn:
+            identity(conn, "qb_local_runtime")
+            verify_catalog(conn, False)
+            require(conn.execute(text("SELECT title FROM public.quizzes WHERE id=-2147483647")).scalar_one()
+                    == "acl-probe", "Synthetic row missing")
+        denied("SELECT title FROM public.quizzes WHERE id=-2147483647 FOR UPDATE")
+        denied("SELECT title FROM public.quizzes WHERE id=-2147483647 FOR SHARE")
+        print("PASS A03-S01: SELECT works; both row locks denied 42501 without UPDATE")
+
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("GRANT UPDATE(title) ON public.quizzes TO qb_local_runtime"))
+        # A column grant gives real data mutation permission, not lock-only
+        # authorization. Deliberately change the existing row then rollback.
+        with runtime.connect() as conn:
+            tx = conn.begin()
+            try:
+                identity(conn, "qb_local_runtime")
+                verify_catalog(conn, True)
+                for stmt in (
+                    "SELECT title FROM public.quizzes WHERE id=-2147483647 FOR UPDATE",
+                    "SELECT title FROM public.quizzes WHERE id=-2147483647 FOR SHARE",
+                ):
+                    require(conn.execute(text(stmt)).scalar_one() == "acl-probe",
+                            "Row lock did not select synthetic row")
+                require(conn.execute(text("""
+                    UPDATE public.quizzes SET title='acl-probe-changed'
+                    WHERE id=-2147483647 RETURNING title
+                """)).scalar_one() == "acl-probe-changed", "Column update failed")
+            finally:
+                tx.rollback()
+        denied("UPDATE public.quizzes SET owner_email='acl@example.invalid' WHERE id=-2147483647")
+        denied("UPDATE public.quizzes SET id=-2147483646 WHERE id=-2147483647")
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            require(conn.execute(text("SELECT title,owner_email FROM public.quizzes WHERE id=-2147483647")).one()
+                    == ("acl-probe", None), "Column probe rollback incomplete")
+        print("PASS A03-S01: column UPDATE enables both locks and actual write; other columns denied 42501")
+
+        with runtime.connect() as conn:
+            tx = conn.begin()
+            try:
+                identity(conn, "qb_local_runtime")
+                generated = conn.execute(text("""
+                    INSERT INTO public.users(email,password_hash)
+                    VALUES ('acl-sequence@example.invalid','synthetic')
+                    RETURNING id
+                """)).scalar_one()
+                require(type(generated) is int and generated > 0,
+                        "Generated ID unavailable")
+                require(conn.execute(text("SELECT pg_catalog.currval('public.users_id_seq')")).scalar_one()
+                        == generated, "USAGE currval failed")
+                next_id = conn.execute(text("SELECT pg_catalog.nextval('public.users_id_seq')")).scalar_one()
+                require(next_id > generated, "USAGE nextval failed")
+            finally:
+                tx.rollback()
+        denied("SELECT last_value FROM public.users_id_seq")
+        # If denial unexpectedly fails, target the already observed value;
+        # no intentional rewind of a nontransactional sequence.
+        denied("SELECT pg_catalog.setval('public.users_id_seq',:value)", {"value": next_id})
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            require(conn.execute(text("SELECT count(*) FROM public.users")).scalar_one() == 0,
+                    "Sequence insert rollback incomplete")
+            require(conn.execute(text("SELECT last_value FROM public.users_id_seq")).scalar_one()
+                    == next_id, "Unexpected sequence state")
+        # nextval advances were real and intentionally not rolled back.
+        print("PASS A03-S01: USAGE generated ID, currval and nextval; SELECT/setval denied 42501")
+    finally:
+        # Exact fixture-local cleanup only. No generic reset or role deletion.
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("REVOKE UPDATE(title) ON public.quizzes FROM qb_local_runtime"))
+            conn.execute(text("REVOKE SELECT ON public.quizzes FROM qb_local_runtime"))
+            conn.execute(text("REVOKE SELECT, INSERT ON public.users FROM qb_local_runtime"))
+            conn.execute(text("REVOKE USAGE ON SEQUENCE public.users_id_seq FROM qb_local_runtime"))
+            conn.execute(text("REVOKE USAGE ON SCHEMA public FROM qb_local_runtime"))
+            require(conn.execute(text("DELETE FROM public.quizzes WHERE id=-2147483647")).rowcount == 1,
+                    "Synthetic probe cleanup failed")
+    verify_no_probe_access()
+    print("PASS A03-S01: temporary probe privileges removed before existing CI grants")
+
+
 def run():
     require(os.getenv("GITHUB_ACTIONS") == "true" and
             os.getenv("RUNNER_ENVIRONMENT") == "github-hosted", "Hosted CI required")
@@ -181,6 +355,7 @@ def run():
         else:
             raise AssertionError("Repeat provisioning accepted")
         print("PASS LP-06/09: consumed marker rejects replay")
+        check_column_and_sequence_privileges(engine, runtime)
         with engine.begin() as conn:
             conn.execute(text("REVOKE CREATE, TEMPORARY ON DATABASE quizblast_local FROM PUBLIC"))
             conn.execute(text("REVOKE CREATE ON SCHEMA public FROM PUBLIC"))
