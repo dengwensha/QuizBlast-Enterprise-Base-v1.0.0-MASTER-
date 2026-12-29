@@ -494,13 +494,13 @@ def check_fixed_lock_column(engine, runtime, identity, table):
 def check_operator_report_permissions(engine, runtime, identity, legacy_event, step_instance, step_event):
     """A03-S07: distinct disposable login and real operator CLI SQL paths.
 
-    Patch the existing CLI session factory only; production credential
-    configuration is not being changed or accepted by this proof.
+    S08 uses the explicit CLI configuration, not the runtime session
+    factory. Production provisioning and credential delivery remain open.
     """
     from contextlib import redirect_stdout, redirect_stderr
     from datetime import timedelta
     from io import StringIO
-    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.engine import URL
     from app.services import extend_event_report
     from app.services.event_store import report_utc
 
@@ -580,16 +580,34 @@ def check_operator_report_permissions(engine, runtime, identity, legacy_event, s
                                         {"id": step_instance}).scalar_one()),
             )
 
-    def invoke(event_id, expiry, step=False, rejected=False):
+    def credentials(db_engine, expected_role=None, invalid_password=False):
+        # URL.create host is a socket directory in this CI fixture. Serialize
+        # it as a query parameter for a lossless libpq URL round-trip.
+        url = db_engine.url
+        explicit_url = URL.create(url.drivername, username=url.username,
+                                  password=url.password + ("invalid" if invalid_password else ""),
+                                  database=url.database, query={"host": url.host, "port": str(url.port)})
+        return {extend_event_report.OPERATOR_URL_ENV: explicit_url.render_as_string(hide_password=False),
+                extend_event_report.OPERATOR_ROLE_ENV: expected_role or url.username}
+
+    def invoke(event_id, expiry, step=False, rejected=False, config=None):
         argv = ["extend_event_report", event_id, expiry.isoformat()]
         if step:
             argv.extend(["--step-id", "00000000-0000-4000-8000-000000000001"])
-        with patch.object(sys.modules["app.main"], "SessionLocal", sessionmaker(bind=operator)), \
-                patch.object(sys, "argv", argv), redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()):
+        env = dict(os.environ)
+        for name in (extend_event_report.OPERATOR_URL_ENV, extend_event_report.OPERATOR_ROLE_ENV,
+                     "DATABASE_URL", "SECRET_KEY"):
+            env.pop(name, None)
+        env.update(credentials(operator) if config is None else config)
+        with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", argv), \
+                redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors:
             try:
                 extend_event_report.main()
             except SystemExit as error:
                 require(rejected and error.code == 2, "Unexpected operator CLI rejection")
+                require(output.getvalue() == "" and all(secret not in errors.getvalue() for secret in (
+                    password, runtime.url.password, engine.url.password)),
+                    "Operator rejection leaked credentials or wrote success output")
             else:
                 require(not rejected and output.getvalue().strip() == expiry.isoformat(),
                         "Unexpected operator CLI result")
@@ -616,6 +634,12 @@ def check_operator_report_permissions(engine, runtime, identity, legacy_event, s
         require(expiries() == before, "Denied operation changed report expiration")
         legacy_new = before[0] + timedelta(days=1)
         step_new = before[1] + timedelta(days=2)
+        for rejected_config in ({}, credentials(operator, expected_role="qb_local_runtime"),
+                                credentials(runtime), credentials(engine),
+                                credentials(operator, invalid_password=True)):
+            invoke(legacy_event, legacy_new, rejected=True, config=rejected_config)
+        require(expiries() == before, "Rejected configuration changed report expiration")
+        print("PASS A03-S08: missing, wrong-role, runtime, owner and invalid-credential configurations rejected without disclosure")
         invoke(legacy_event, legacy_new)
         require(expiries() == (legacy_new, before[1]), "Legacy operator extension mismatch")
         invoke(step_event, step_new, step=True)
@@ -625,6 +649,7 @@ def check_operator_report_permissions(engine, runtime, identity, legacy_event, s
         require(expiries() == (legacy_new, step_new), "Rejected expiry changed stored report")
         print("PASS A03-S07: separate operator login; runtime expiry and role assumption denied 42501")
         print("PASS A03-S07: actual legacy and step CLI extensions; invalid expiry rejected without mutation")
+        print("PASS A03-S08: explicit operator URL works without runtime URL or application secret")
         print("PASS A03-S07: operator effective UPDATE restricted to two expiry columns; other writes and persistent DDL denied")
     finally:
         with engine.begin() as conn:
