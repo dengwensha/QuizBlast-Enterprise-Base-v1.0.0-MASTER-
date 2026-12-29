@@ -344,6 +344,13 @@ jobs:
             -e PYTHONPATH=/ci-source:/app -v "$volume:/var/run/postgresql" \
             -v "${{ github.workspace }}/backend:/ci-source:ro" \
             "$image" python /ci-source/ci_tools/test_exact_runtime_poll.py
+          # S12: independent process, same exact ACL, actual Auth/Quiz/Import.
+          docker run --rm --network none \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
+            -e QB_LOCAL_TEST_RUNTIME_PASSWORD="$runtime" \
+            -e PYTHONPATH=/ci-source:/app -v "$volume:/var/run/postgresql" \
+            -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            "$image" python /ci-source/ci_tools/test_exact_runtime_quiz.py
           acl_owner cleanup
 
       - name: Verify synthetic backup and restore in networkless PostgreSQL
