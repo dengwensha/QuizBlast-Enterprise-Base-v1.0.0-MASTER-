@@ -233,6 +233,52 @@ jobs:
           test -n "$QB_TEST_PORT"
           python -B -m unittest discover -s migration_integration -p 'test_physical_migration.py' -v
           python -B -m unittest migration_integration.test_atomic_stamp -v
+          # A04-S02: independent login with only the narrow version-read exception.
+          revision_runtime_password="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$revision_runtime_password"
+          test "$(docker exec "$name" psql -X -U postgres -d qb_revision_test -Atc "SELECT current_database()='qb_revision_test' AND pg_catalog.shobj_description(d.oid,'pg_database')='qb-revision-test:$QB_TEST_MARKER' AND pg_catalog.pg_get_userbyid(d.datdba)='qb_test_migrator' FROM pg_catalog.pg_database d WHERE d.datname=current_database()")" = t
+          docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d qb_revision_test >/dev/null <<SQL
+          CREATE ROLE qb_test_revision_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$revision_runtime_password';
+          REVOKE ALL ON DATABASE qb_revision_test FROM PUBLIC;
+          REVOKE ALL ON SCHEMA public FROM PUBLIC;
+          GRANT CONNECT ON DATABASE qb_revision_test TO qb_test_revision_runtime;
+          GRANT USAGE ON SCHEMA qb_migration TO qb_test_revision_runtime;
+          GRANT SELECT ON qb_migration.alembic_version TO qb_test_revision_runtime;
+          SQL
+          revision_sql() { docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d qb_revision_test -Atc "$1"; }
+          revision_test() {
+            env -u QB_TEST_PASSWORD QB_REVISION_RUNTIME_PASSWORD="$revision_runtime_password" \
+              python -B -m migration_integration.test_revision_runtime_acl "$1"
+          }
+          revision_test valid
+          revision_sql "REVOKE SELECT ON qb_migration.alembic_version FROM qb_test_revision_runtime"
+          revision_test missing
+          test "$(revision_sql "SELECT has_table_privilege('qb_test_revision_runtime','qb_migration.alembic_version','SELECT')")" = f
+          revision_sql "GRANT SELECT ON qb_migration.alembic_version TO qb_test_revision_runtime"
+          revision_test valid
+          revision_sql "GRANT UPDATE ON qb_migration.alembic_version TO qb_test_revision_runtime"
+          revision_test write
+          test "$(revision_sql "SELECT has_table_privilege('qb_test_revision_runtime','qb_migration.alembic_version','UPDATE')")" = t
+          revision_sql "REVOKE UPDATE ON qb_migration.alembic_version FROM qb_test_revision_runtime"
+          revision_test valid
+          revision_sql "GRANT USAGE ON SCHEMA qb_migration TO PUBLIC"
+          revision_test public
+          test "$(revision_sql "SELECT EXISTS(SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a WHERE n.nspname='qb_migration' AND a.grantee=0 AND a.privilege_type='USAGE')")" = t
+          revision_sql "REVOKE USAGE ON SCHEMA qb_migration FROM PUBLIC"
+          revision_test valid
+          revision_sql "UPDATE qb_migration.alembic_version SET version_num='unknown_revision'"
+          revision_test wrong
+          test "$(revision_sql "SELECT version_num FROM qb_migration.alembic_version")" = unknown_revision
+          revision_sql "UPDATE qb_migration.alembic_version SET version_num='0001_baseline'"
+          revision_sql "DELETE FROM qb_migration.alembic_version"
+          revision_test empty
+          test "$(revision_sql "SELECT count(*) FROM qb_migration.alembic_version")" = 0
+          revision_sql "INSERT INTO qb_migration.alembic_version VALUES ('0001_baseline'),('0002_test')"
+          revision_test multiple
+          test "$(revision_sql "SELECT count(*) FROM qb_migration.alembic_version")" = 2
+          revision_sql "DELETE FROM qb_migration.alembic_version WHERE version_num='0002_test'"
+          revision_test valid
+          unset revision_runtime_password
           cleanup
           trap - EXIT
           test -z "$(docker ps -aq --filter "name=^/${name}$")"
