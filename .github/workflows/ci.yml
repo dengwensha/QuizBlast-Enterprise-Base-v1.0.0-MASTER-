@@ -336,6 +336,14 @@ jobs:
           acl_runtime elevated
           sql -d quizblast_local -c 'ALTER ROLE qb_local_runtime NOCREATEDB'
           acl_runtime valid
+          # S11 runs existing Poll acceptance with the exact candidate, not the
+          # broad Compose runtime; fixture destruction is the test-data cleanup.
+          docker run --rm --network none \
+            -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT \
+            -e QB_LOCAL_TEST_RUNTIME_PASSWORD="$runtime" \
+            -e PYTHONPATH=/ci-source:/app -v "$volume:/var/run/postgresql" \
+            -v "${{ github.workspace }}/backend:/ci-source:ro" \
+            "$image" python /ci-source/ci_tools/test_exact_runtime_poll.py
           acl_owner cleanup
 
       - name: Verify synthetic backup and restore in networkless PostgreSQL
