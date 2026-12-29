@@ -393,6 +393,103 @@ def check_import_history_permissions(engine, runtime, identity):
     check_catalog_lock_permissions(engine, runtime, identity)
 
 
+def check_fixed_lock_column(engine, runtime, identity, table):
+    """A03-S05: temporary constant column on an existing isolated fixture row."""
+    require(table in ("quizzes", "published_quiz_sets", "event_game_sessions",
+                      "event_step_sessions"), "Unexpected fixed lock table")
+    relation = "public." + table
+    column = "qb_acl_lock_probe"
+    with engine.begin() as conn:
+        identity(conn, p.ROLE)
+        require(conn.execute(text(f"SELECT count(*) FROM {relation}")).scalar_one() == 1,
+                "Single existing fixed lock fixture row required")
+        conn.execute(text(f"ALTER TABLE {relation} ADD COLUMN {column} "
+                          f"boolean NOT NULL DEFAULT true CHECK ({column} = true)"))
+    try:
+        def deny(sql, expected):
+            with runtime.connect() as conn:
+                tx = conn.begin()
+                try:
+                    identity(conn, "qb_local_runtime")
+                    try:
+                        conn.execute(text(sql))
+                    except DBAPIError as error:
+                        require(getattr(error.orig, "pgcode", None) == expected,
+                                "Unexpected fixed lock SQLSTATE: " + table)
+                    else:
+                        raise AssertionError("Fixed lock denial not reached: " + table)
+                finally:
+                    tx.rollback()
+
+        with runtime.begin() as conn:
+            identity(conn, "qb_local_runtime")
+            require(conn.execute(text(f"SELECT {column} FROM {relation}")).scalar_one() is True,
+                    "Fixed lock default missing")
+            require(not conn.execute(text("""
+                SELECT pg_catalog.has_any_column_privilege(current_user,:relation,'UPDATE')
+            """), {"relation": relation}).scalar_one(), "Unexpected pre-grant UPDATE")
+        deny(f"SELECT {column} FROM {relation} FOR UPDATE", "42501")
+        deny(f"SELECT {column} FROM {relation} FOR SHARE", "42501")
+
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text(f"GRANT UPDATE({column}) ON {relation} TO qb_local_runtime"))
+        with runtime.begin() as conn:
+            identity(conn, "qb_local_runtime")
+            flags = conn.execute(text("""
+                SELECT a.attname,
+                       pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,'UPDATE'),
+                       pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,'UPDATE WITH GRANT OPTION')
+                FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+                WHERE c.oid=CAST(:relation AS regclass)
+                  AND a.attnum > 0 AND NOT a.attisdropped
+                ORDER BY a.attnum
+            """), {"relation": relation}).all()
+            require(len(flags) > 1 and sum(name == column for name, _, _ in flags) == 1,
+                    "Expected fixed and business columns")
+            for name, allowed, grantable in flags:
+                require(allowed == (name == column) and not grantable,
+                        "Unexpected effective column privilege: " + table + "." + name)
+            require(not conn.execute(text("""
+                SELECT pg_catalog.has_table_privilege(current_user,:relation,'UPDATE')
+            """), {"relation": relation}).scalar_one(), "Whole-table UPDATE allowed")
+        for name, _, _ in flags:
+            if name != column:
+                quoted = runtime.dialect.identifier_preparer.quote(name)
+                deny(f"UPDATE {relation} SET {quoted} = {quoted}", "42501")
+        deny(f"UPDATE {relation} SET {column} = false", "23514")
+        deny(f"UPDATE {relation} SET {column} = NULL", "23502")
+
+        with runtime.connect() as conn:
+            tx = conn.begin()
+            try:
+                identity(conn, "qb_local_runtime")
+                require(conn.execute(text(f"UPDATE {relation} SET {column}=true RETURNING {column}"))
+                        .scalar_one() is True, "Fixed constant UPDATE failed")
+                require(conn.execute(text(f"SELECT {column} FROM {relation} FOR UPDATE"))
+                        .scalar_one() is True, "Fixed row lock failed")
+                deny(f"SELECT {column} FROM {relation} FOR UPDATE NOWAIT", "55P03")
+            finally:
+                tx.rollback()
+        with runtime.begin() as conn:
+            identity(conn, "qb_local_runtime")
+            require(conn.execute(text(f"SELECT {column} FROM {relation} FOR SHARE"))
+                    .scalar_one() is True, "Fixed share lock failed")
+        print("PASS A03-S05: " + table + " fixed-only UPDATE, business columns denied, constraints and lock conflict")
+    finally:
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text(f"REVOKE UPDATE({column}) ON {relation} FROM qb_local_runtime"))
+            conn.execute(text(f"ALTER TABLE {relation} DROP COLUMN {column}"))
+    with runtime.begin() as conn:
+        identity(conn, "qb_local_runtime")
+        require(not conn.execute(text("""
+            SELECT pg_catalog.has_any_column_privilege(current_user,:relation,'UPDATE')
+        """), {"relation": relation}).scalar_one(), "Fixed lock cleanup retained UPDATE")
+    print("PASS A03-S05: " + table + " temporary column and grant removed")
+
+
 def check_catalog_lock_permissions(engine, runtime, identity):
     """A03-S03: actual room eligibility and content-copy locking paths.
 
@@ -535,6 +632,12 @@ def check_catalog_lock_permissions(engine, runtime, identity):
         print("PASS A03-S03: real RoomBuilder lock requires quizzes UPDATE only")
         print("PASS A03-S03: real catalog copy locks published set only; clone rolled back")
         print("PASS A03-S03: published is_published write denied 42501; probe description write rolled back")
+        # Old candidates must not coexist with the fixed-column proof.
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("REVOKE UPDATE(description) ON public.published_quiz_sets FROM qb_local_runtime"))
+        for table in ("quizzes", "published_quiz_sets"):
+            check_fixed_lock_column(engine, runtime, identity, table)
     finally:
         with engine.begin() as conn:
             identity(conn, p.ROLE)
@@ -728,6 +831,12 @@ def check_event_session_lock_permissions(engine, runtime, identity):
         print("PASS A03-S04: legacy completion and idempotent report with narrow link UPDATE")
         print("PASS A03-S04: step completion requires both link lock privileges; absent legacy row still checked")
         print("PASS A03-S04: denied completions leave reports, room, players and links unchanged")
+        with engine.begin() as conn:
+            identity(conn, p.ROLE)
+            conn.execute(text("REVOKE UPDATE(quiz_id) ON public.event_step_sessions FROM qb_local_runtime"))
+        for table in ("event_game_sessions", "event_step_sessions"):
+            check_fixed_lock_column(engine, runtime, identity, table)
+        check_state(True, True)
     finally:
         main_app.engine.dispose()
         with engine.begin() as conn:
