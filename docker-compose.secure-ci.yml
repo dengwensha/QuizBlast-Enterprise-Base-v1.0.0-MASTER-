@@ -1,0 +1,44 @@
+# Hosted CI only: attach to an already provisioned, independently verified fixture.
+# Not an operator installer, and never an override of docker-compose.yml.
+services:
+  backend:
+    build:
+      context: ./backend
+    restart: "no"
+    environment:
+      DATABASE_URL: ${QB_CI_COMPOSE_RUNTIME_URL:?Verified CI runtime URL required}
+      SECRET_KEY: ${QB_CI_COMPOSE_SECRET:?CI application secret required}
+      QB_DATABASE_SECURITY_MODE: versioned
+      QB_PUBLISH_INITIAL_CONTENT: ""
+      QB_POLL_ENABLED: "0"
+    networks:
+      - app
+      - verified_db
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.services.readiness_http", "--port", "8000"]
+      interval: 2s
+      timeout: 4s
+      start_period: 5s
+      retries: 12
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: "no"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - app
+    ports:
+      - "127.0.0.1:${QB_CI_COMPOSE_HTTP_PORT:?CI loopback port required}:80"
+    # Do not inherit the image's static-root liveness as readiness.
+    # Strict proxy readiness is checked by the outer CI controller.
+    healthcheck:
+      disable: true
+
+networks:
+  app:
+  verified_db:
+    external: true
+    name: ${QB_CI_COMPOSE_NETWORK:?Verified CI fixture network required}

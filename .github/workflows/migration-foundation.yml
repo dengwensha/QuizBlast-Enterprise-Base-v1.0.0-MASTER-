@@ -216,7 +216,12 @@ jobs:
           render_name=""
           render_network=""
           render_image=""
+          compose_project=""
+          compose_network=""
+          ci_compose() { docker compose -p "$compose_project" -f ../docker-compose.secure-ci.yml "$@"; }
           cleanup() {
+            if [ -n "$compose_project" ]; then ci_compose down --remove-orphans >/dev/null 2>&1 || true; fi
+            if [ -n "$compose_network" ]; then docker network disconnect -f "$compose_network" "$name" >/dev/null 2>&1 || true; docker network rm "$compose_network" >/dev/null 2>&1 || true; fi
             if [ -n "$render_name" ]; then docker rm -fv "$render_name" >/dev/null 2>&1 || true; fi
             if [ -n "$render_network" ]; then docker network disconnect -f "$render_network" "$name" >/dev/null 2>&1 || true; docker network rm "$render_network" >/dev/null 2>&1 || true; fi
             if [ -n "$render_image" ]; then docker image rm "$render_image" >/dev/null 2>&1 || true; fi
@@ -604,6 +609,72 @@ jobs:
           docker image rm "$render_image" >/dev/null
           render_image=""
           unset render_secret
+          product_test valid
+          # A06-S01: distinct CI-only Compose service path; no DB creation by Compose.
+          compose_project="$name-compose"
+          compose_network="$name-compose-db"
+          test "$(product_sql "SELECT current_database()='qb_product_fresh' AND pg_catalog.shobj_description(d.oid,'pg_database')='qb-product-fresh:$QB_TEST_MARKER' FROM pg_catalog.pg_database d WHERE d.datname=current_database()")" = t
+          docker network create "$compose_network" >/dev/null
+          docker network connect --alias qb-fixture-db "$compose_network" "$name"
+          export QB_CI_COMPOSE_NETWORK="$compose_network"
+          export QB_CI_COMPOSE_RUNTIME_URL="postgresql://qb_test_product_runtime:$product_runtime_password@qb-fixture-db:5432/qb_product_fresh"
+          export QB_CI_COMPOSE_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$QB_CI_COMPOSE_SECRET"
+          echo "::add-mask::$QB_CI_COMPOSE_RUNTIME_URL"
+          export QB_CI_COMPOSE_HTTP_PORT="$(python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+          ci_compose config --quiet
+          ci_compose config --format json | python -c 'import json,sys; c=json.load(sys.stdin); s=c["services"]; assert set(s)=={"backend","frontend"} and not c.get("volumes"); b=s["backend"]; f=s["frontend"]; assert not b.get("ports") and b["environment"]["QB_DATABASE_SECURITY_MODE"]=="versioned" and set(b["networks"])=={"app","verified_db"}; assert set(f["networks"])=={"app"} and not f.get("environment") and f["depends_on"]["backend"]["condition"]=="service_healthy" and f["healthcheck"]["disable"] is True and c["networks"]["verified_db"]["external"] is True'
+          ci_compose build
+          product_sql "UPDATE qb_migration.alembic_version SET version_num='0001_baseline'"
+          if ci_compose up -d --no-build --wait --wait-timeout 30; then
+            echo "FAIL A06-S01: invalid target reached Compose ready"
+            exit 1
+          fi
+          rejected_backend="$(ci_compose ps -aq backend)"
+          test -n "$rejected_backend"
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$rejected_backend")" -ne 0
+          test "$(docker inspect -f '{{.RestartCount}}' "$rejected_backend")" = 0
+          rejected_frontend="$(ci_compose ps -aq frontend)"
+          if [ -n "$rejected_frontend" ]; then
+            test "$(docker inspect -f '{{.State.Running}}' "$rejected_frontend")" = false
+          fi
+          probe_rejected --port "$QB_CI_COMPOSE_HTTP_PORT" --proxy
+          test "$(product_sql "SELECT version_num FROM qb_migration.alembic_version")" = 0001_baseline
+          echo "PASS A06-S01: invalid V2 target rejected; frontend never started; no restart"
+          ci_compose down --remove-orphans
+          product_sql "UPDATE qb_migration.alembic_version SET version_num='0002_runtime_lock_columns'"
+          begin_ns="$(python -c 'import time; print(time.monotonic_ns())')"
+          ci_compose up -d --no-build --wait --wait-timeout 60
+          ready=0
+          for attempt in $(seq 1 20); do
+            if probe --port "$QB_CI_COMPOSE_HTTP_PORT" --proxy; then
+              ready=1
+              break
+            fi
+            now_ns="$(python -c 'import time; print(time.monotonic_ns())')"
+            test "$((now_ns-begin_ns))" -lt 60000000000
+            sleep 1
+          done
+          test "$ready" = 1
+          end_ns="$(python -c 'import time; print(time.monotonic_ns())')"
+          test "$((end_ns-begin_ns))" -le 60000000000
+          compose_backend="$(ci_compose ps -q backend)"
+          compose_frontend="$(ci_compose ps -q frontend)"
+          test -n "$compose_backend"
+          test -n "$compose_frontend"
+          test "$(docker inspect -f '{{.State.Health.Status}}' "$compose_backend")" = healthy
+          test "$(docker inspect -f '{{.RestartCount}}' "$compose_backend")" = 0
+          test "$(docker inspect -f '{{.RestartCount}}' "$compose_frontend")" = 0
+          test -z "$(docker port "$compose_backend" 8000/tcp 2>/dev/null || true)"
+          ci_compose exec -T backend python -m app.services.readiness_http --port 8000
+          echo "PASS A06-S01: real Compose backend healthy before frontend; proxy ready in $(((end_ns-begin_ns)/1000000)) ms; zero restarts"
+          ci_compose down --remove-orphans
+          test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$compose_project")"
+          compose_project=""
+          docker network disconnect "$compose_network" "$name"
+          docker network rm "$compose_network" >/dev/null
+          compose_network=""
+          unset QB_CI_COMPOSE_NETWORK QB_CI_COMPOSE_RUNTIME_URL QB_CI_COMPOSE_SECRET QB_CI_COMPOSE_HTTP_PORT
           product_test valid
           unset product_runtime_password
           test "$source_hash" = "$(python -B -m migration_integration.test_existing_adoption source-hash | sed -n 's/^SOURCE_SHA256=//p')"
