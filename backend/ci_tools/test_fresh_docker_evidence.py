@@ -59,6 +59,16 @@ def main():
     else:
         raise FreshTargetError('FIXTURE_VERSIONED_REPLAY_ACCEPTED')
     print('PASS A06-S02: verified fresh socket-only target, atomic V1/V2 305/305, rollback and replay, runtime NOLOGIN')
+    activated = FreshTargetLifecycle(DockerEvidence(), fixture_command)
+    activated.run_activate_v2()
+    require(activated.state == 'RUNTIME_ACTIVATED_TERMINAL', 'FIXTURE_NOT_ACTIVATED')
+    try:
+        activated.run_activate_v2()
+    except FreshTargetError as error:
+        require(str(error) == 'LIFECYCLE_REPLAY', 'FIXTURE_WRONG_REJECTION')
+    else:
+        raise FreshTargetError('FIXTURE_ACTIVATION_REPLAY_ACCEPTED')
+    print('PASS A06-S03: exact V2 ACL staged under NOLOGIN; rollback; activated socket login, bad password and metadata write denied; no network')
 
 
 

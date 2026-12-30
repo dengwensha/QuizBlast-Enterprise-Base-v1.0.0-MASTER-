@@ -21,6 +21,9 @@ VERSIONED_MARKER = "qb-local-installed:0002_runtime_lock_columns"
 PRODUCT = p.REVISION.parent / "0002_runtime_lock_columns.py"
 PRODUCT_DIGEST = "75358bc39848b6182f85a58f02beb24c471933b9edf350bd2ac6ad0398659802"
 LOCK = "SELECT pg_catalog.pg_advisory_xact_lock(62060503)"
+ACL_MARKER = "qb-local-acl-staged:0002_runtime_lock_columns"
+GRANTS = PRODUCT.parents[2] / "migration_integration/product_runtime_grants.sql"
+GRANTS_DIGEST = "26f6e6b6582659edae03edd09776991e7c98de21cf8f7dd8d0c89bd27bdf5ef1"
 
 
 def require(ok, label):
@@ -153,10 +156,40 @@ def _install(engine, marker, *, fault=False):
             raise RuntimeError("fresh rollback injection not reached")
 
 
-def run(env):
+def _stage_acl(engine, marker, *, fault=False):
+    from migration_integration.test_product_runtime_acl import verify_catalog
+    data = GRANTS.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == GRANTS_DIGEST, "fresh ACL artifact integrity")
+    # Only the two fixed synthetic identifiers change, never external input.
+    sql = data.decode("utf-8").replace("qb_product_fresh", "quizblast_local").replace(
+        "qb_test_product_runtime", "qb_local_runtime")
+    with engine.begin() as conn:
+        configure_transaction(conn)
+        identity(conn, marker, installed=True)
+        conn.execute(text(LOCK))
+        identity(conn, marker, installed=True)
+        structure(conn, v2.load_contract(), 305)
+        metadata(conn, MigrationContext.configure(conn, opts={"version_table_schema": "qb_migration"}),
+                 v2.REVISION)
+        for statement in sql.split(";"):
+            if statement.strip():
+                conn.exec_driver_sql(statement)
+        verify_catalog(conn, role="qb_local_runtime", owner=p.ROLE)
+        require(conn.execute(text("""
+            SELECT NOT rolcanlogin AND NOT rolcreatedb AND NOT rolsuper
+                AND NOT rolcreaterole AND NOT rolinherit AND NOT rolreplication AND NOT rolbypassrls
+            FROM pg_catalog.pg_roles WHERE rolname='qb_local_runtime'
+        """)).scalar_one() is True, "runtime must remain NOLOGIN while staging")
+        conn.execute(text("COMMENT ON DATABASE quizblast_local IS 'qb-local-acl-staged:0002_runtime_lock_columns'"))
+        if fault:
+            conn.execute(text("SELECT 1 / 0"))
+            raise RuntimeError("fresh ACL rollback not reached")
+
+
+def run(env, *, stage_acl=False):
     require(os.getenv('GITHUB_ACTIONS') == 'true'
             and os.getenv('RUNNER_ENVIRONMENT') == 'github-hosted'
-            and env.get('QB_LOCAL_INSTALL_TARGET') == v2.REVISION,
+            and env.get('QB_LOCAL_INSTALL_TARGET') == (v2.REVISION + '_acl' if stage_acl else v2.REVISION),
             'fresh V2 hosted mode required')
     url, marker = p.configuration([p.CONFIRM], env)
     engine = create_engine(url, poolclass=NullPool, hide_parameters=True,
@@ -189,6 +222,33 @@ def run(env):
             structure(conn, v2.load_contract(), 305)
             metadata(conn, MigrationContext.configure(conn, opts={"version_table_schema": "qb_migration"}),
                      v2.REVISION)
-        print("FRESH_VERSIONED_WORKER: PASS (atomic V1/V2, rollback, repeat rejection, 305/305, runtime NOLOGIN)")
+        if stage_acl:
+            try:
+                _stage_acl(engine, marker, fault=True)
+            except DBAPIError as error:
+                require(getattr(error.orig, "pgcode", None) == "22012", "fresh ACL rollback fault")
+            else:
+                raise RuntimeError("fresh ACL rollback not tested")
+            with engine.begin() as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                configure_transaction(conn)
+                identity(conn, marker, installed=True)
+                metadata(conn, MigrationContext.configure(conn, opts={"version_table_schema": "qb_migration"}),
+                         v2.REVISION)
+            _stage_acl(engine, marker)
+            with engine.begin() as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                configure_transaction(conn)
+                require(conn.execute(text("""
+                    SELECT pg_catalog.shobj_description(d.oid,'pg_database')=:marker
+                           AND NOT r.rolcanlogin
+                    FROM pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_roles r
+                    WHERE d.datname=current_database() AND r.rolname='qb_local_runtime'
+                """), {"marker": ACL_MARKER}).scalar_one() is True, "fresh ACL marker")
+                from migration_integration.test_product_runtime_acl import verify_catalog
+                verify_catalog(conn, role="qb_local_runtime", owner=p.ROLE)
+            print("FRESH_ACL_WORKER: PASS (V2 305/305, exact ACL staged, rollback, runtime NOLOGIN)")
+        else:
+            print("FRESH_VERSIONED_WORKER: PASS (atomic V1/V2, rollback, repeat rejection, 305/305, runtime NOLOGIN)")
     finally:
         engine.dispose()

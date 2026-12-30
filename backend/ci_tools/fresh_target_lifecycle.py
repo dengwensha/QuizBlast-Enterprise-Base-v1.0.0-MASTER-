@@ -63,7 +63,10 @@ class FreshTargetLifecycle:
     def run_install_v2(self):
         return self._run(bootstrap=True, provision=True, install=True, versioned=True)
 
-    def _run(self, *, bootstrap, provision=False, install=False, versioned=False):
+    def run_activate_v2(self):
+        return self._run(bootstrap=True, provision=True, install=True, versioned=True, activation=True)
+
+    def _run(self, *, bootstrap, provision=False, install=False, versioned=False, activation=False):
         with self._state_lock:
             require(self._state == 'NEW', 'LIFECYCLE_REPLAY')
             self._state = 'CONSUMED'
@@ -73,8 +76,8 @@ class FreshTargetLifecycle:
             locked = _PROCESS_LOCK.acquire(blocking=False)
             require(locked, 'LIFECYCLE_BUSY')
             admin = AdminBootstrap() if bootstrap else None
-            match = self._allocate_and_bind(admin, provision=provision, install=install, versioned=versioned)
-            self._set_state('VERSIONED_TERMINAL' if versioned else 'INSTALLED_TERMINAL' if install else 'PROVISIONED_TERMINAL' if provision else
+            match = self._allocate_and_bind(admin, provision=provision, install=install, versioned=versioned, activation=activation)
+            self._set_state('RUNTIME_ACTIVATED_TERMINAL' if activation else 'VERSIONED_TERMINAL' if versioned else 'INSTALLED_TERMINAL' if install else 'PROVISIONED_TERMINAL' if provision else
                             'BOOTSTRAP_TERMINAL' if bootstrap else 'BOUND_TERMINAL')
             return match
         except BaseException:
@@ -96,7 +99,7 @@ class FreshTargetLifecycle:
                 'LIFECYCLE_VOLUME_CHANGED')
         return snapshot, fingerprints
 
-    def _allocate_and_bind(self, admin=None, *, provision=False, install=False, versioned=False):
+    def _allocate_and_bind(self, admin=None, *, provision=False, install=False, versioned=False, activation=False):
         adapter, command = self._adapter, self._command
         engine = adapter.engine()
         op, data_id, sock_id = (secrets.token_hex(16) for _ in range(3))
@@ -189,13 +192,21 @@ class FreshTargetLifecycle:
                 require(after == live, 'ROLE_SETUP_TARGET_CHANGED')
                 if install:
                     self._set_state('INSTALLING')
-                    if versioned:
+                    if activation:
+                        admin.install_local(adapter, intent, allocated, live, image, versioned=True, stage_acl=True)
+                    elif versioned:
                         admin.install_local(adapter, intent, allocated, live, image, versioned=True)
                     else:
                         admin.install_local(adapter, intent, allocated, live, image)
                     require(admin.verify(cid) == system_id, 'BASELINE_SERVER_CHANGED')
                     installed = validate_running(intent, allocated, adapter.running(intent, cid, image))
                     require(installed == live, 'BASELINE_TARGET_CHANGED')
+                    if activation:
+                        self._set_state('ACTIVATING')
+                        admin.activate_local(cid, system_id)
+                        require(admin.verify(cid) == system_id, 'ACTIVATION_SERVER_CHANGED')
+                        require(validate_running(intent, allocated, adapter.running(intent, cid, image)) == installed,
+                                'ACTIVATION_TARGET_CHANGED')
                     return installed
                 return after
             return final

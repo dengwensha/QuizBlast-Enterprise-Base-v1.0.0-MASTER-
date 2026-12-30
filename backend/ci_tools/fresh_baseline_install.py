@@ -52,7 +52,7 @@ def _source():
     return text
 
 
-def install(adapter, intent, allocated, live, pg_image, credentials, *, versioned=False):
+def install(adapter, intent, allocated, live, pg_image, credentials, *, versioned=False, stage_acl=False):
     hosted_guard()
     image, source = _tool_image(), _source()
     image_labels = adapter.installer_image_labels(image)
@@ -63,7 +63,9 @@ def install(adapter, intent, allocated, live, pg_image, credentials, *, versione
     env = {'QB_LOCAL_MARKER': credentials.nonce, 'QB_LOCAL_MIGRATOR_PASSWORD': credentials.migrator}
     require(all(type(v) is str and re.fullmatch('[0-9a-f]{64}', v) and v != '0'*64
                 for v in env.values()) and len(set(env.values())) == 2, 'BASELINE_CREDENTIALS')
-    target_option = ('--env', 'QB_LOCAL_INSTALL_TARGET=0002_runtime_lock_columns') if versioned else ()
+    require(not stage_acl or versioned, 'BASELINE_TARGET_MODE')
+    target_option = (('--env', 'QB_LOCAL_INSTALL_TARGET=0002_runtime_lock_columns' + ('_acl' if stage_acl else ''))
+                     if versioned else ())
     args = ('container', 'create', '--rm', '--pull=never', '--name', i.project + '-installer',
             '--network', 'none', '--read-only', '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges',
@@ -86,7 +88,8 @@ def install(adapter, intent, allocated, live, pg_image, credentials, *, versione
             'BASELINE_TOOL_TARGET_CHANGED')
     require(adapter.engine() == i.engine_id, 'BASELINE_ENGINE_CHANGED')
     completed = _run(('container', 'start', '--attach', tool_id), timeout=120)
-    expected = (['FRESH_VERSIONED_WORKER: PASS (atomic V1/V2, rollback, repeat rejection, 305/305, runtime NOLOGIN)']
+    expected = (['FRESH_ACL_WORKER: PASS (V2 305/305, exact ACL staged, rollback, runtime NOLOGIN)'] if stage_acl else
+                ['FRESH_VERSIONED_WORKER: PASS (atomic V1/V2, rollback, repeat rejection, 305/305, runtime NOLOGIN)']
                 if versioned else ['PASS: local baseline provisioned; strict schema equivalence 297/297',
                                    'FRESH_BASELINE_WORKER: PASS'])
     require(completed.returncode == 0 and completed.stdout.splitlines() == expected, 'BASELINE_TOOL_FAILED')

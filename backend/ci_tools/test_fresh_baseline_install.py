@@ -105,6 +105,42 @@ class InstallAdmin(ProvisionAdmin):
         worker.install(adapter, intent, allocated, live, image, CREDS)
 
 
+class ActivationTransportTests(unittest.TestCase):
+    def test_only_runtime_secret_reaches_runtime_probes(self):
+        from ci_tools import fresh_runtime_activation as activation
+        secret, admin = '7'*64, '8'*64
+        answers = [
+            result(stdout='FRESH_RUNTIME_ACTIVATED\n'),
+            result(stdout='t\n'),
+            CompletedProcess([], 2, '', 'password authentication failed'),
+            CompletedProcess([], 3, '', 'permission denied for table alembic_version'),
+            result(stdout='t\n'),
+        ]
+        with patch.object(activation, 'hosted_guard'), patch.object(activation, '_token', return_value=secret), \
+                patch.object(activation, '_call', side_effect=answers) as call:
+            self.assertIsNone(activation.activate(CID, admin, '123456'))
+        self.assertEqual(call.call_args_list[0].args[3]['PGPASSWORD'], admin)
+        for item in call.call_args_list[1:]:
+            self.assertEqual(item.args[1], 'qb_local_runtime')
+            self.assertEqual(set(item.args[3]), {'PGPASSWORD'})
+            self.assertNotEqual(item.args[3]['PGPASSWORD'], admin)
+
+    def test_activation_without_commit_never_uses_runtime(self):
+        from ci_tools import fresh_runtime_activation as activation
+        with patch.object(activation, 'hosted_guard'), patch.object(activation, '_token', return_value='7'*64), \
+                patch.object(activation, '_call', return_value=result(stdout='')) as call:
+            with self.assertRaisesRegex(FreshTargetError, '^ACTIVATION_NOT_COMMITTED$'):
+                activation.activate(CID, '8'*64, '123456')
+            call.assert_called_once()
+
+    def test_arbitrary_sql_rejected_before_transport(self):
+        from ci_tools import fresh_runtime_activation as activation
+        with patch.object(activation, '_run') as run:
+            with self.assertRaisesRegex(FreshTargetError, '^ACTIVATION_SCOPE$'):
+                activation._call(CID, 'postgres', 'SELECT 1', {})
+            run.assert_not_called()
+
+
 class ToolImageTests(unittest.TestCase):
     def test_existing_compose_name_fallback_resolves_immutable_id(self):
         with patch.object(worker, '_run', side_effect=[

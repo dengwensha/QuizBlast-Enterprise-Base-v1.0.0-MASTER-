@@ -94,16 +94,23 @@ class AdminBootstrap:
         from ci_tools.fresh_role_setup import provision
         self._installer_secrets = provision(cid, self._password, system_id)
 
-    def install_local(self, adapter, intent, allocated, live, image, *, versioned=False):
+    def install_local(self, adapter, intent, allocated, live, image, *, versioned=False, stage_acl=False):
         from ci_tools.fresh_baseline_install import install
         credentials = getattr(self, '_installer_secrets', None)
         require(credentials is not None, 'BASELINE_CREDENTIALS')
         self._installer_secrets = None
         # Never return secrets, nor retain a reusable installation permit.
-        if versioned:
+        if stage_acl:
+            require(versioned, 'BASELINE_TARGET_MODE')
+            install(adapter, intent, allocated, live, image, credentials, versioned=True, stage_acl=True)
+        elif versioned:
             install(adapter, intent, allocated, live, image, credentials, versioned=True)
         else:
             install(adapter, intent, allocated, live, image, credentials)
+
+    def activate_local(self, cid, system_id):
+        from ci_tools.fresh_runtime_activation import activate
+        activate(cid, self._password, system_id)
 
     def start(self, cid):
         result = _run(('container', 'start', _cid(cid)))

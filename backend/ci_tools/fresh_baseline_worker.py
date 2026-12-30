@@ -21,10 +21,10 @@ def main():
                 'DOCKER_CONTEXT')))
     env = dict(os.environ)
     target = env.get('QB_LOCAL_INSTALL_TARGET', '0001_baseline')
-    require(target in ('0001_baseline', '0002_runtime_lock_columns'))
-    if target == '0002_runtime_lock_columns':
+    require(target in ('0001_baseline', '0002_runtime_lock_columns', '0002_runtime_lock_columns_acl'))
+    if target != '0001_baseline':
         from ci_tools.fresh_versioned_install import run
-        run(env)
+        run(env, stage_acl=target.endswith('_acl'))
         return
     url, _ = p.configuration([p.CONFIRM], env)
     p.initialize([p.CONFIRM], env)

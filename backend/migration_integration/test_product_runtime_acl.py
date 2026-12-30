@@ -67,131 +67,142 @@ def guard(conn, marker):
             "identity")
 
 
-def verify(engine, marker):
+def verify_catalog(conn, *, role, owner):
+    """Read-only exact policy for the named role; caller establishes identity/lock."""
+    def query(statement, params=None):
+        bound = dict(params or {})
+        if ":role" in str(statement):
+            bound["role"] = role
+        return conn.execute(statement, bound)
+
     expected = v2.load_contract()
     columns = {(row["table_name"], row["column_name"]) for row in expected["columns"]}
     updates = {(t,c) for t,(_,cs) in POLICY.items() for c in cs}
     require(len(POLICY)==25 and len(columns)==153 and len(updates)==36 and updates<=columns
             and sum(d for d,_ in POLICY.values())==14, "policy inventory")
+    result = v2.validate(inventory(conn))
+    require(result.passed and result.matched==305,"V2 structure")
+    schemas = query(text("""
+        SELECT nspname,pg_catalog.pg_get_userbyid(nspowner),
+               pg_catalog.has_schema_privilege(CAST(:role AS name),oid,'USAGE'),
+               pg_catalog.has_schema_privilege(CAST(:role AS name),oid,'USAGE WITH GRANT OPTION'),
+               pg_catalog.has_schema_privilege(CAST(:role AS name),oid,'CREATE')
+        FROM pg_catalog.pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname<>'information_schema'
+        ORDER BY nspname
+    """)).tuples().all()
+    require(schemas==[("public","pg_database_owner",True,False,False),
+                      ("qb_migration",owner,True,False,False)],"schema effective ACL")
+    schema_acl=query(text("""
+        SELECT n.nspname,pg_catalog.pg_get_userbyid(a.grantee),a.privilege_type,a.is_grantable
+        FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a
+        WHERE n.nspname IN ('public','qb_migration') AND a.grantee<>n.nspowner
+    """)).tuples().all()
+    require(set(schema_acl)=={(n,role,"USAGE",False) for n in ("public","qb_migration")},"schema direct ACL")
+    db_acl=query(text("""
+        SELECT pg_catalog.pg_get_userbyid(a.grantee),a.privilege_type,a.is_grantable
+        FROM pg_catalog.pg_database d CROSS JOIN LATERAL pg_catalog.aclexplode(d.datacl) a
+        WHERE d.datname=current_database() AND a.grantee<>d.datdba
+    """)).tuples().all()
+    require(db_acl==[(role,"CONNECT",False)],"database direct ACL")
+    require(not query(text("""
+        SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_default_acl d
+            CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
+            WHERE d.defaclnamespace=0 OR d.defaclnamespace IN
+                     ('public'::regnamespace,'qb_migration'::regnamespace))
+    """)).scalar_one(),"unexpected default ACL")
+    require(not query(text("""
+        SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                      WHERE n.nspname IN ('public','qb_migration') AND
+                            pg_catalog.pg_get_userbyid(c.relowner)<>:owner)
+    """),{"owner":owner}).scalar_one(),"object ownership")
+    metadata=query(text("""
+        SELECT c.relname,c.relkind::text FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='qb_migration'
+        ORDER BY c.relname
+    """)).tuples().all()
+    require(metadata==[("alembic_version","r"),("alembic_version_pkc","i")],"metadata inventory")
+    require(query(text("""
+        SELECT a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),a.attnotnull,
+               a.attidentity::text,a.attgenerated::text
+        FROM pg_catalog.pg_attribute a WHERE a.attrelid='qb_migration.alembic_version'::regclass
+          AND a.attnum>0 AND NOT a.attisdropped
+    """)).tuples().all()==[("version_num","character varying(32)",True,"","")],"metadata shape")
+    require(query(text("""
+        SELECT conname,contype::text,pg_catalog.pg_get_constraintdef(oid),convalidated,condeferrable,condeferred
+        FROM pg_catalog.pg_constraint WHERE conrelid='qb_migration.alembic_version'::regclass
+    """)).tuples().all()==[("alembic_version_pkc","p","PRIMARY KEY (version_num)",True,False,False)],"metadata PK")
+    require(not query(text("""
+        SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                      WHERE n.nspname='qb_migration'
+        UNION ALL SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid='qb_migration.alembic_version'::regclass
+        UNION ALL SELECT 1 FROM pg_catalog.pg_attrdef WHERE adrelid='qb_migration.alembic_version'::regclass)
+    """)).scalar_one(),"metadata extras")
+    direct=query(text("""
+        SELECT n.nspname,c.relname,pg_catalog.pg_get_userbyid(a.grantee),a.privilege_type,a.is_grantable
+        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
+        WHERE n.nspname IN ('public','qb_migration') AND a.grantee<>c.relowner
+    """)).tuples().all()
+    direct_expected={("public",t,role,p,False) for t,(delete,_) in POLICY.items()
+                     for p in (("SELECT","INSERT","DELETE") if delete else ("SELECT","INSERT"))}
+    direct_expected|={("public",s,role,"USAGE",False) for s in SEQUENCES}
+    direct_expected.add(("qb_migration","alembic_version",role,"SELECT",False))
+    require(set(direct)==direct_expected,"relation direct ACL")
+    direct_columns=query(text("""
+        SELECT n.nspname,c.relname,b.attname,pg_catalog.pg_get_userbyid(a.grantee),a.privilege_type,a.is_grantable
+        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_catalog.pg_attribute b ON b.attrelid=c.oid
+        CROSS JOIN LATERAL pg_catalog.aclexplode(b.attacl) a
+        WHERE n.nspname IN ('public','qb_migration') AND b.attnum>0 AND NOT b.attisdropped
+    """)).tuples().all()
+    require(set(direct_columns)=={("public",t,c,role,"UPDATE",False) for t,c in updates},"column direct ACL")
+    tables=query(text("""
+        SELECT n.nspname,c.relname,p.priv,
+               pg_catalog.has_table_privilege(CAST(:role AS name),c.oid,p.priv),
+               pg_catalog.has_table_privilege(CAST(:role AS name),c.oid,p.priv||' WITH GRANT OPTION')
+        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),('TRUNCATE'),('REFERENCES'),('TRIGGER')) p(priv)
+        WHERE n.nspname IN ('public','qb_migration') AND c.relkind='r'
+    """)).tuples().all()
+    require(len(tables)==26*7,"table effective inventory")
+    for schema,t,priv,allowed,grantable in tables:
+        want=(priv=="SELECT") if schema=="qb_migration" else (
+            priv in ("SELECT","INSERT") or (priv=="DELETE" and POLICY[t][0]))
+        require((allowed,grantable)==(want,False),"table effective ACL")
+    effective_columns=query(text("""
+        SELECT n.nspname,c.relname,a.attname,p.priv,
+               pg_catalog.has_column_privilege(CAST(:role AS name),c.oid,a.attnum,p.priv),
+               pg_catalog.has_column_privilege(CAST(:role AS name),c.oid,a.attnum,p.priv||' WITH GRANT OPTION')
+        FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(priv)
+        WHERE n.nspname IN ('public','qb_migration') AND c.relkind='r'
+          AND a.attnum>0 AND NOT a.attisdropped
+    """)).tuples().all()
+    require(len(effective_columns)==154*4,"column effective inventory")
+    for schema,t,c,priv,allowed,grantable in effective_columns:
+        want=(priv=="SELECT") if schema=="qb_migration" else (
+            priv in ("SELECT","INSERT") or (priv=="UPDATE" and (t,c) in updates))
+        require((allowed,grantable)==(want,False),"column effective ACL")
+    seq=query(text("""
+        SELECT c.relname,p.priv,pg_catalog.has_sequence_privilege(CAST(:role AS name),c.oid,p.priv),
+               pg_catalog.has_sequence_privilege(CAST(:role AS name),c.oid,p.priv||' WITH GRANT OPTION')
+        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        CROSS JOIN (VALUES ('USAGE'),('SELECT'),('UPDATE')) p(priv)
+        WHERE n.nspname='public' AND c.relkind='S'
+    """)).tuples().all()
+    require(len(seq)==15 and {r[0] for r in seq}==SEQUENCES,"sequence inventory")
+    require(all((a,g)==(p=="USAGE",False) for _,p,a,g in seq),"sequence ACL")
+    require(query(text("SELECT version_num FROM qb_migration.alembic_version")).scalars().all()==[v2.REVISION],
+            "revision state")
+
+
+
+def verify(engine, marker):
     with engine.begin() as conn:
         conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         guard(conn,marker)
-        result = v2.validate(inventory(conn))
-        require(result.passed and result.matched==305,"V2 structure")
-        schemas = conn.execute(text("""
-            SELECT nspname,pg_catalog.pg_get_userbyid(nspowner),
-                   pg_catalog.has_schema_privilege(current_user,oid,'USAGE'),
-                   pg_catalog.has_schema_privilege(current_user,oid,'USAGE WITH GRANT OPTION'),
-                   pg_catalog.has_schema_privilege(current_user,oid,'CREATE')
-            FROM pg_catalog.pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname<>'information_schema'
-            ORDER BY nspname
-        """)).tuples().all()
-        require(schemas==[("public","pg_database_owner",True,False,False),
-                          ("qb_migration",OWNER,True,False,False)],"schema effective ACL")
-        schema_acl=conn.execute(text("""
-            SELECT n.nspname,pg_catalog.pg_get_userbyid(a.grantee),a.privilege_type,a.is_grantable
-            FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a
-            WHERE n.nspname IN ('public','qb_migration') AND a.grantee<>n.nspowner
-        """)).tuples().all()
-        require(set(schema_acl)=={(n,ROLE,"USAGE",False) for n in ("public","qb_migration")},"schema direct ACL")
-        db_acl=conn.execute(text("""
-            SELECT pg_catalog.pg_get_userbyid(a.grantee),a.privilege_type,a.is_grantable
-            FROM pg_catalog.pg_database d CROSS JOIN LATERAL pg_catalog.aclexplode(d.datacl) a
-            WHERE d.datname=current_database() AND a.grantee<>d.datdba
-        """)).tuples().all()
-        require(db_acl==[(ROLE,"CONNECT",False)],"database direct ACL")
-        require(not conn.execute(text("""
-            SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_default_acl d
-                CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a
-                WHERE d.defaclnamespace=0 OR d.defaclnamespace IN
-                         ('public'::regnamespace,'qb_migration'::regnamespace))
-        """)).scalar_one(),"unexpected default ACL")
-        require(not conn.execute(text("""
-            SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-                          WHERE n.nspname IN ('public','qb_migration') AND
-                                pg_catalog.pg_get_userbyid(c.relowner)<>:owner)
-        """),{"owner":OWNER}).scalar_one(),"object ownership")
-        metadata=conn.execute(text("""
-            SELECT c.relname,c.relkind::text FROM pg_catalog.pg_class c
-            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='qb_migration'
-            ORDER BY c.relname
-        """)).tuples().all()
-        require(metadata==[("alembic_version","r"),("alembic_version_pkc","i")],"metadata inventory")
-        require(conn.execute(text("""
-            SELECT a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),a.attnotnull,
-                   a.attidentity::text,a.attgenerated::text
-            FROM pg_catalog.pg_attribute a WHERE a.attrelid='qb_migration.alembic_version'::regclass
-              AND a.attnum>0 AND NOT a.attisdropped
-        """)).tuples().all()==[("version_num","character varying(32)",True,"","")],"metadata shape")
-        require(conn.execute(text("""
-            SELECT conname,contype::text,pg_catalog.pg_get_constraintdef(oid),convalidated,condeferrable,condeferred
-            FROM pg_catalog.pg_constraint WHERE conrelid='qb_migration.alembic_version'::regclass
-        """)).tuples().all()==[("alembic_version_pkc","p","PRIMARY KEY (version_num)",True,False,False)],"metadata PK")
-        require(not conn.execute(text("""
-            SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-                          WHERE n.nspname='qb_migration'
-            UNION ALL SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid='qb_migration.alembic_version'::regclass
-            UNION ALL SELECT 1 FROM pg_catalog.pg_attrdef WHERE adrelid='qb_migration.alembic_version'::regclass)
-        """)).scalar_one(),"metadata extras")
-        direct=conn.execute(text("""
-            SELECT n.nspname,c.relname,pg_catalog.pg_get_userbyid(a.grantee),a.privilege_type,a.is_grantable
-            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
-            WHERE n.nspname IN ('public','qb_migration') AND a.grantee<>c.relowner
-        """)).tuples().all()
-        direct_expected={("public",t,ROLE,p,False) for t,(delete,_) in POLICY.items()
-                         for p in (("SELECT","INSERT","DELETE") if delete else ("SELECT","INSERT"))}
-        direct_expected|={("public",s,ROLE,"USAGE",False) for s in SEQUENCES}
-        direct_expected.add(("qb_migration","alembic_version",ROLE,"SELECT",False))
-        require(set(direct)==direct_expected,"relation direct ACL")
-        direct_columns=conn.execute(text("""
-            SELECT n.nspname,c.relname,b.attname,pg_catalog.pg_get_userbyid(a.grantee),a.privilege_type,a.is_grantable
-            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            JOIN pg_catalog.pg_attribute b ON b.attrelid=c.oid
-            CROSS JOIN LATERAL pg_catalog.aclexplode(b.attacl) a
-            WHERE n.nspname IN ('public','qb_migration') AND b.attnum>0 AND NOT b.attisdropped
-        """)).tuples().all()
-        require(set(direct_columns)=={("public",t,c,ROLE,"UPDATE",False) for t,c in updates},"column direct ACL")
-        tables=conn.execute(text("""
-            SELECT n.nspname,c.relname,p.priv,
-                   pg_catalog.has_table_privilege(current_user,c.oid,p.priv),
-                   pg_catalog.has_table_privilege(current_user,c.oid,p.priv||' WITH GRANT OPTION')
-            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),('TRUNCATE'),('REFERENCES'),('TRIGGER')) p(priv)
-            WHERE n.nspname IN ('public','qb_migration') AND c.relkind='r'
-        """)).tuples().all()
-        require(len(tables)==26*7,"table effective inventory")
-        for schema,t,priv,allowed,grantable in tables:
-            want=(priv=="SELECT") if schema=="qb_migration" else (
-                priv in ("SELECT","INSERT") or (priv=="DELETE" and POLICY[t][0]))
-            require((allowed,grantable)==(want,False),"table effective ACL")
-        effective_columns=conn.execute(text("""
-            SELECT n.nspname,c.relname,a.attname,p.priv,
-                   pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,p.priv),
-                   pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,p.priv||' WITH GRANT OPTION')
-            FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
-            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(priv)
-            WHERE n.nspname IN ('public','qb_migration') AND c.relkind='r'
-              AND a.attnum>0 AND NOT a.attisdropped
-        """)).tuples().all()
-        require(len(effective_columns)==154*4,"column effective inventory")
-        for schema,t,c,priv,allowed,grantable in effective_columns:
-            want=(priv=="SELECT") if schema=="qb_migration" else (
-                priv in ("SELECT","INSERT") or (priv=="UPDATE" and (t,c) in updates))
-            require((allowed,grantable)==(want,False),"column effective ACL")
-        seq=conn.execute(text("""
-            SELECT c.relname,p.priv,pg_catalog.has_sequence_privilege(current_user,c.oid,p.priv),
-                   pg_catalog.has_sequence_privilege(current_user,c.oid,p.priv||' WITH GRANT OPTION')
-            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            CROSS JOIN (VALUES ('USAGE'),('SELECT'),('UPDATE')) p(priv)
-            WHERE n.nspname='public' AND c.relkind='S'
-        """)).tuples().all()
-        require(len(seq)==15 and {r[0] for r in seq}==SEQUENCES,"sequence inventory")
-        require(all((a,g)==(p=="USAGE",False) for _,p,a,g in seq),"sequence ACL")
-        require(conn.execute(text("SELECT version_num FROM qb_migration.alembic_version")).scalars().all()==[v2.REVISION],
-                "revision state")
-
+        verify_catalog(conn, role=ROLE, owner=OWNER)
 
 def probes(engine,marker):
     for table in sorted(v2.TABLES):
