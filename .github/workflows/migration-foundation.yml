@@ -213,7 +213,13 @@ jobs:
           proxy_pid=""
           proxy_name=""
           proxy_conf=""
+          render_name=""
+          render_network=""
+          render_image=""
           cleanup() {
+            if [ -n "$render_name" ]; then docker rm -fv "$render_name" >/dev/null 2>&1 || true; fi
+            if [ -n "$render_network" ]; then docker network disconnect -f "$render_network" "$name" >/dev/null 2>&1 || true; docker network rm "$render_network" >/dev/null 2>&1 || true; fi
+            if [ -n "$render_image" ]; then docker image rm "$render_image" >/dev/null 2>&1 || true; fi
             if [ -n "$proxy_pid" ]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
             if [ -n "$proxy_name" ]; then docker rm -fv "$proxy_name" >/dev/null 2>&1 || true; fi
             if [ -n "$proxy_conf" ]; then rm -f "$proxy_conf"; fi
@@ -533,6 +539,71 @@ jobs:
           proxy_name=""
           rm -f "$proxy_conf"
           proxy_conf=""
+          product_test valid
+          # A05-S05: actual Render image with a disposable marked V2 target.
+          python -B -m unittest discover -s ../deploy/render -p 'test_start.py' -v
+          render_image="$name-render"
+          render_name="$name-render-run"
+          render_network="$name-render-net"
+          docker build -f ../Dockerfile.render -t "$render_image" ..
+          docker network create "$render_network" >/dev/null
+          docker network connect --alias qb-fixture-db "$render_network" "$name"
+          test "$(product_sql "SELECT pg_catalog.shobj_description(d.oid,'pg_database')='qb-product-fresh:$QB_TEST_MARKER' FROM pg_catalog.pg_database d WHERE d.datname=current_database()")" = t
+          render_secret="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$render_secret"
+          start_render() {
+            DATABASE_URL="postgresql://qb_test_product_runtime:$product_runtime_password@qb-fixture-db:5432/qb_product_fresh" \
+              SECRET_KEY="$render_secret" docker run -d --name "$render_name" \
+              --network "$render_network" -p 127.0.0.1::10000 \
+              -e DATABASE_URL -e SECRET_KEY -e QB_DATABASE_SECURITY_MODE=versioned \
+              -e QB_PUBLISH_INITIAL_CONTENT= -e QB_POLL_ENABLED=0 "$render_image"
+          }
+          product_sql "UPDATE qb_migration.alembic_version SET version_num='0001_baseline'"
+          start_render
+          code="$(timeout 75s docker wait "$render_name")"
+          test "$code" -ne 0
+          test "$(docker inspect -f '{{.RestartCount}}' "$render_name")" = 0
+          docker logs "$render_name" 2>&1 | grep -F 'Render child exited before secure readiness'
+          if docker logs "$render_name" 2>&1 | grep -Fq 'Render secure backend readiness PASS'; then exit 1; fi
+          test "$(product_sql "SELECT version_num FROM qb_migration.alembic_version")" = 0001_baseline
+          docker rm -fv "$render_name" >/dev/null
+          echo "PASS A05-S05: actual Render image rejected wrong revision before proxy launch"
+          product_sql "UPDATE qb_migration.alembic_version SET version_num='0002_runtime_lock_columns'"
+          begin_ns="$(python -c 'import time; print(time.monotonic_ns())')"
+          start_render
+          render_port="$(docker port "$render_name" 10000/tcp | sed -n 's/^127\.0\.0\.1://p')"
+          test -n "$render_port"
+          ready=0
+          for attempt in $(seq 1 60); do
+            test "$(docker inspect -f '{{.State.Running}}' "$render_name")" = true
+            if probe --port "$render_port" --proxy && \
+               docker logs "$render_name" 2>&1 | grep -Fq 'Render secure proxy readiness PASS'; then
+              ready=1
+              break
+            fi
+            now_ns="$(python -c 'import time; print(time.monotonic_ns())')"
+            test "$((now_ns-begin_ns))" -lt 60000000000
+            sleep 1
+          done
+          test "$ready" = 1
+          end_ns="$(python -c 'import time; print(time.monotonic_ns())')"
+          test "$((end_ns-begin_ns))" -le 60000000000
+          test "$(docker inspect -f '{{.RestartCount}}' "$render_name")" = 0
+          docker exec "$render_name" python -m app.services.readiness_http --port 8000
+          # No backend port published; verify the real launcher readiness order.
+          test -z "$(docker port "$render_name" 8000/tcp 2>/dev/null || true)"
+          docker logs "$render_name" 2>&1 | python -c 'import sys; s=sys.stdin.read(); assert s.count("Render secure backend readiness PASS")==1 and s.count("Render secure proxy readiness PASS")==1 and s.index("Render secure backend readiness PASS")<s.index("Render secure proxy readiness PASS")'
+          echo "PASS A05-S05: actual Render image backend then proxy ready in $(((end_ns-begin_ns)/1000000)) ms; zero restarts"
+          docker stop --time 12 "$render_name" >/dev/null
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$render_name")" = 0
+          docker rm -fv "$render_name" >/dev/null
+          render_name=""
+          docker network disconnect "$render_network" "$name"
+          docker network rm "$render_network" >/dev/null
+          render_network=""
+          docker image rm "$render_image" >/dev/null
+          render_image=""
+          unset render_secret
           product_test valid
           unset product_runtime_password
           test "$source_hash" = "$(python -B -m migration_integration.test_existing_adoption source-hash | sed -n 's/^SOURCE_SHA256=//p')"
