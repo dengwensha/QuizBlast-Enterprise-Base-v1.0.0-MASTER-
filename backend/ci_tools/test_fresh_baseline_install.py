@@ -155,6 +155,35 @@ class BaselineInstallTests(unittest.TestCase):
         self.assertNotIn(self.intent_data(f), ' '.join(args))
         self.assertEqual(f.tool_calls[1], (('container', 'start', '--attach', TOOL), None))
 
+    def test_versioned_installer_is_explicit_and_same_binding(self):
+        class V2Admin(InstallAdmin):
+            def install_local(self, adapter, intent, allocated, live, image, *, versioned=False):
+                self.calls.append('install-v2')
+                if not versioned:
+                    raise AssertionError('missing explicit versioned mode')
+                worker.install(adapter, intent, allocated, live, image, CREDS, versioned=True)
+
+        f = ToolEngine()
+        admin = V2Admin(f)
+        life = FreshTargetLifecycle(f, f.command)
+
+        def run(args, env=None, **kwargs):
+            value = f.tool_transport(args, env, **kwargs)
+            if args[:2] == ('container', 'start'):
+                return result(stdout='FRESH_VERSIONED_WORKER: PASS (atomic V1/V2, rollback, repeat rejection, 305/305, runtime NOLOGIN)\n')
+            return value
+
+        with patch('ci_tools.fresh_target_lifecycle.AdminBootstrap', return_value=admin), \
+                patch.object(worker, '_run', side_effect=run):
+            self.assertEqual(life.run_install_v2().container_id, CID)
+            self.assertEqual(life.state, 'VERSIONED_TERMINAL')
+            with self.assertRaisesRegex(FreshTargetError, '^LIFECYCLE_REPLAY$'):
+                life.run_install_v2()
+        self.assertIn('QB_LOCAL_INSTALL_TARGET=0002_runtime_lock_columns', f.tool_calls[0][0])
+        self.assertEqual(len(f.tool_calls), 2)
+        self.assertEqual(f.tool_calls[0][1], {'QB_LOCAL_MARKER': CREDS.nonce,
+                                               'QB_LOCAL_MIGRATOR_PASSWORD': CREDS.migrator})
+
     @staticmethod
     def intent_data(f):
         return f.intent['data_volume']

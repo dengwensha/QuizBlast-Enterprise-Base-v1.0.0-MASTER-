@@ -52,7 +52,7 @@ def _source():
     return text
 
 
-def install(adapter, intent, allocated, live, pg_image, credentials):
+def install(adapter, intent, allocated, live, pg_image, credentials, *, versioned=False):
     hosted_guard()
     image, source = _tool_image(), _source()
     image_labels = adapter.installer_image_labels(image)
@@ -63,6 +63,7 @@ def install(adapter, intent, allocated, live, pg_image, credentials):
     env = {'QB_LOCAL_MARKER': credentials.nonce, 'QB_LOCAL_MIGRATOR_PASSWORD': credentials.migrator}
     require(all(type(v) is str and re.fullmatch('[0-9a-f]{64}', v) and v != '0'*64
                 for v in env.values()) and len(set(env.values())) == 2, 'BASELINE_CREDENTIALS')
+    target_option = ('--env', 'QB_LOCAL_INSTALL_TARGET=0002_runtime_lock_columns') if versioned else ()
     args = ('container', 'create', '--rm', '--pull=never', '--name', i.project + '-installer',
             '--network', 'none', '--read-only', '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges',
@@ -75,7 +76,7 @@ def install(adapter, intent, allocated, live, pg_image, credentials):
             '--env', 'QB_LOCAL_MARKER', '--env', 'QB_LOCAL_MIGRATOR_PASSWORD',
             '--env', 'GITHUB_ACTIONS=true', '--env', 'RUNNER_ENVIRONMENT=github-hosted',
             '--env', 'PYTHONPATH=/ci-source:/app', '--env', 'PYTHONDONTWRITEBYTECODE=1',
-            '--entrypoint', 'python', image, '-m', 'ci_tools.fresh_baseline_worker')
+            *target_option, '--entrypoint', 'python', image, '-m', 'ci_tools.fresh_baseline_worker')
     created = _run(args, env)
     require(created.returncode == 0, 'BASELINE_TOOL_CREATE')
     tool_id = _cid(created.stdout.strip())
@@ -85,9 +86,10 @@ def install(adapter, intent, allocated, live, pg_image, credentials):
             'BASELINE_TOOL_TARGET_CHANGED')
     require(adapter.engine() == i.engine_id, 'BASELINE_ENGINE_CHANGED')
     completed = _run(('container', 'start', '--attach', tool_id), timeout=120)
-    require(completed.returncode == 0 and completed.stdout.splitlines() == [
-        'PASS: local baseline provisioned; strict schema equivalence 297/297',
-        'FRESH_BASELINE_WORKER: PASS'], 'BASELINE_TOOL_FAILED')
+    expected = (['FRESH_VERSIONED_WORKER: PASS (atomic V1/V2, rollback, repeat rejection, 305/305, runtime NOLOGIN)']
+                if versioned else ['PASS: local baseline provisioned; strict schema equivalence 297/297',
+                                   'FRESH_BASELINE_WORKER: PASS'])
+    require(completed.returncode == 0 and completed.stdout.splitlines() == expected, 'BASELINE_TOOL_FAILED')
     # Auto-removal must have completed. Revalidate exact original PG identity
     # and its sole-consumer proof, not name-based cleanup or a retry.
     require(validate_running(intent, allocated, adapter.running(intent, cid, pg_image)) == live,

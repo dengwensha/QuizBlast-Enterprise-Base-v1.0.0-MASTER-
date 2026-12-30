@@ -20,6 +20,12 @@ def main():
                 'QB_FRESH_MIGRATOR', 'QB_LOCAL_TEST_RUNTIME_PASSWORD', 'DOCKER_HOST',
                 'DOCKER_CONTEXT')))
     env = dict(os.environ)
+    target = env.get('QB_LOCAL_INSTALL_TARGET', '0001_baseline')
+    require(target in ('0001_baseline', '0002_runtime_lock_columns'))
+    if target == '0002_runtime_lock_columns':
+        from ci_tools.fresh_versioned_install import run
+        run(env)
+        return
     url, _ = p.configuration([p.CONFIRM], env)
     p.initialize([p.CONFIRM], env)
     engine = create_engine(url, poolclass=NullPool, hide_parameters=True,

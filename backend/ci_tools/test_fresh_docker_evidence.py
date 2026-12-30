@@ -49,6 +49,16 @@ def main():
     print('FRESH_ADMIN_BOOTSTRAP: PASS (PG16 Unix socket, SCRAM, read-only admin)')
     print('FRESH_ROLE_SETUP: PASS (migrator owner, runtime NOLOGIN, target marked)')
     print('FRESH_BASELINE_INSTALL: PASS (verified socket-only tool, 297/297, consumed marker)')
+    versioned = FreshTargetLifecycle(DockerEvidence(), fixture_command)
+    versioned.run_install_v2()
+    require(versioned.state == 'VERSIONED_TERMINAL', 'FIXTURE_NOT_VERSIONED')
+    try:
+        versioned.run_install_v2()
+    except FreshTargetError as error:
+        require(str(error) == 'LIFECYCLE_REPLAY', 'FIXTURE_WRONG_REJECTION')
+    else:
+        raise FreshTargetError('FIXTURE_VERSIONED_REPLAY_ACCEPTED')
+    print('PASS A06-S02: verified fresh socket-only target, atomic V1/V2 305/305, rollback and replay, runtime NOLOGIN')
 
 
 
