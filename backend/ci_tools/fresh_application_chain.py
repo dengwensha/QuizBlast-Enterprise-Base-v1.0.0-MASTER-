@@ -61,6 +61,71 @@ def request(port, method, path, *, data=None, token=None, status=200):
         conn.close()
 
 
+def poll_lifecycle(port, poll_id, owner_token):
+    session = request(port, "POST", f"/polls/{poll_id}/sessions", token=owner_token, status=201)
+    require(session["status"] == "open", "FRESH_LIVE_POLL_OPEN")
+    path = "/poll-sessions/" + session["session_id"]
+    invitation = "/poll-invites/" + session["invite"]
+    require(request(port, "GET", invitation)["status"] == "open", "FRESH_LIVE_POLL_INVITE")
+    key = {"join_key": secrets.token_urlsafe(32)}
+    joined = request(port, "POST", invitation + "/join", data=key)
+    require(request(port, "POST", invitation + "/join", data=key) == joined,
+            "FRESH_LIVE_POLL_REJOIN")
+    participant = joined["participant_token"]
+    vote = request(port, "POST", path + "/votes", data={"option_index": 0}, token=participant)
+    require(request(port, "POST", path + "/votes", data={"option_index": 0}, token=participant) == vote,
+            "FRESH_LIVE_POLL_RETRY")
+    require(request(port, "POST", path + "/votes", data={"option_index": 1},
+                    token=participant, status=409)["detail"] == "poll_vote_already_cast",
+            "FRESH_LIVE_POLL_DUPLICATE")
+    late = request(port, "POST", invitation + "/join", data={"join_key": secrets.token_urlsafe(32)})
+    require(joined["participant_id"] != late["participant_id"], "FRESH_LIVE_POLL_IDENTITIES")
+    require(request(port, "POST", path + "/close", token=owner_token)["status"] == "closed",
+            "FRESH_LIVE_POLL_CLOSE")
+    require(request(port, "POST", path + "/votes", data={"option_index": 1},
+                    token=late["participant_token"], status=409)["detail"] == "poll_session_closed",
+            "FRESH_LIVE_POLL_CLOSED_VOTE")
+    results = request(port, "GET", path + "/results", token=owner_token)
+    display = request(port, "GET", path + "/display-results", token=session["display_key"])
+    require(results == display and results["status"] == "closed" and results["total_votes"] == 1
+            and results["registered_participants"] == 2
+            and [o["votes"] for o in results["options"]] == [1, 0],
+            "FRESH_LIVE_POLL_RESULTS")
+    require(request(port, "GET", path + "/display-results", token=participant, status=404)
+            ["detail"] == "poll_display_not_found", "FRESH_LIVE_POLL_SCOPE")
+    print("PASS A06-S06: restricted runtime active poll; retry, conflict, close and scoped results")
+
+
+def event_lifecycle(port, event, token):
+    path = "/events/" + str(event["id"])
+    agenda = request(port, "PUT", path + "/agenda", token=token,
+                     data={"revision": event["revision"], "retention": "keep",
+                           "steps": [{"kind": "break", "title": "Synthetic break", "break_seconds": 60}]})
+    require(agenda["revision"] == event["revision"] + 1 and len(agenda["steps"]) == 1,
+            "FRESH_LIVE_EVENT_AGENDA")
+    started = request(port, "POST", path + "/live", token=token)
+    live = started["live"]
+    require(live["cursor"] == 0 and live["view"] == "agenda", "FRESH_LIVE_EVENT_START")
+    opened = request(port, "PUT", path + "/live", token=token,
+                     data={"revision": live["revision"], "action": "open"})["live"]
+    require(opened["view"] == "step" and opened["break_clock"]["duration_seconds"] == 60
+            and 0 < opened["break_clock"]["remaining_seconds"] <= 60, "FRESH_LIVE_EVENT_BREAK")
+    display = request(port, "GET", "/events/display/program/state", token=started["display_key"])
+    require(display["revision"] == opened["revision"] and display["view"] == "step",
+            "FRESH_LIVE_EVENT_DISPLAY")
+    require(request(port, "PUT", path + "/live", token=token,
+                    data={"revision": live["revision"], "action": "complete"}, status=409)
+            ["detail"] == "event_revision_conflict", "FRESH_LIVE_EVENT_STALE")
+    completed = request(port, "PUT", path + "/live", token=token,
+                        data={"revision": opened["revision"], "action": "complete"})["live"]
+    report = request(port, "GET", path + "/program-report", token=token)
+    require(completed["cursor"] == 1 and report["status"] == "completed"
+            and report["completed_steps"] == report["total_steps"] == 1
+            and report["completed_at"] is not None and report["steps"][0]["status"] == "completed",
+            "FRESH_LIVE_EVENT_REPORT")
+    print("PASS A06-S06: restricted runtime event agenda, timed break, display, stale revision and report")
+
+
 def smoke(port):
     password = secrets.token_hex(16)
     email = "fresh-app-fixture@example.test"
@@ -88,6 +153,7 @@ def smoke(port):
                       data={"title": "Updated synthetic event", "revision": event["revision"]}, token=token)
     require(updated["title"] == "Updated synthetic event" and updated["revision"] == event["revision"] + 1,
             "FRESH_APP_EVENT")
+    return poll["id"], updated, token
 
 
 def no_published(c):
@@ -224,9 +290,23 @@ def run_application(adapter, intent, allocation, pg_id, network_id, network_name
         time.sleep(0.5)
     else:
         raise RuntimeError("FRESH_APP_PPTX_SOCKET")
-    smoke(port)
+    poll_id, event, owner_token = smoke(port)
     require(check_ready(port, proxy=True), "FRESH_APP_POST_SMOKE_READINESS")
     print(f"PASS A06-S05: actual fresh Compose direct/proxy readiness {elapsed:.3f}s, zero restarts; Redis/PPTX socket; registration, quiz, poll, event smoke")
+    poll_lifecycle(port, poll_id, owner_token)
+    event_lifecycle(port, event, owner_token)
+    # Reuse the shipped, independently exercised direct host/player/display
+    # regression (no new implementation or alternate database connection).
+    require(command(("container", "exec", ids["backend"], "python", "-m",
+                     "app.tests.test_game_flow_manual"), timeout=120) ==
+            "Host/player/display game flow passed.", "FRESH_LIVE_QUIZ_FLOW")
+    require(check_ready(port, proxy=True), "FRESH_LIVE_READINESS")
+    after = snapshot(adapter, intent, allocation, [pg_id])
+    check_networks(after, active=True)
+    require(all(container(after, cid)["State"]["Running"] is True and
+                container(after, cid)["RestartCount"] == 0 for cid in ids.values()),
+            "FRESH_LIVE_SERVICE_STABILITY")
+    print("PASS A06-S06: restricted runtime Host/Player/Display game flow and reports; zero service restarts")
     # Stop only the exact inspected service IDs; leave quarantined CI resources
     # on any failure, and never remove database volumes or the DB container.
     for service in ("frontend", "backend", "redis", "pptx"):
