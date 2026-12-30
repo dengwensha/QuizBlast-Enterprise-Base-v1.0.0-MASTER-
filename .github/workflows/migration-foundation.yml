@@ -314,6 +314,39 @@ jobs:
           test "$(docker exec "$name" psql -X -U postgres -d qb_product_copy -Atc "SELECT current_database()='qb_product_copy' AND pg_catalog.shobj_description(d.oid,'pg_database')='qb-product-copy:$QB_TEST_MARKER' AND pg_catalog.pg_get_userbyid(d.datdba)='qb_test_migrator' FROM pg_catalog.pg_database d WHERE d.datname=current_database()")" = t
           docker exec -i "$name" pg_restore -U qb_test_migrator -d qb_product_copy --no-owner --no-acl --single-transaction --exit-on-error < "$archive"
           QB_ADOPTION_EXPECTED="$source_hash" python -B -m unittest migration_integration.test_product_successor -v
+          # A04-S08: exact product ACL, separate synthetic runtime identity.
+          product_runtime_password="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$product_runtime_password"
+          test "$(docker exec "$name" psql -X -U postgres -d qb_product_fresh -Atc "SELECT current_database()='qb_product_fresh' AND pg_catalog.shobj_description(d.oid,'pg_database')='qb-product-fresh:$QB_TEST_MARKER' AND pg_catalog.pg_get_userbyid(d.datdba)='qb_test_migrator' FROM pg_catalog.pg_database d WHERE d.datname=current_database()")" = t
+          docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d qb_product_fresh >/dev/null <<SQL
+          CREATE ROLE qb_test_product_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$product_runtime_password';
+          SQL
+          docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U qb_test_migrator -d qb_product_fresh --single-transaction < migration_integration/product_runtime_grants.sql
+          product_sql() { docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U qb_test_migrator -d qb_product_fresh -Atc "$1"; }
+          product_test() {
+            env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
+              python -B -m migration_integration.test_product_runtime_acl "$1"
+          }
+          product_test valid
+          product_sql "GRANT UPDATE(title) ON public.quizzes TO qb_test_product_runtime"
+          product_test column
+          test "$(product_sql "SELECT has_column_privilege('qb_test_product_runtime','public.quizzes','title','UPDATE')")" = t
+          product_sql "REVOKE UPDATE(title) ON public.quizzes FROM qb_test_product_runtime"
+          product_sql "REVOKE UPDATE(qb_lock_constant) ON public.quizzes FROM qb_test_product_runtime"
+          product_test column
+          test "$(product_sql "SELECT has_column_privilege('qb_test_product_runtime','public.quizzes','qb_lock_constant','UPDATE')")" = f
+          product_sql "GRANT UPDATE(qb_lock_constant) ON public.quizzes TO qb_test_product_runtime"
+          product_test valid
+          product_sql "GRANT UPDATE ON qb_migration.alembic_version TO qb_test_product_runtime"
+          product_test metadata
+          test "$(product_sql "SELECT has_table_privilege('qb_test_product_runtime','qb_migration.alembic_version','UPDATE')")" = t
+          product_sql "REVOKE UPDATE ON qb_migration.alembic_version FROM qb_test_product_runtime"
+          product_sql "GRANT USAGE ON SCHEMA qb_migration TO PUBLIC"
+          product_test public
+          test "$(product_sql "SELECT EXISTS(SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a WHERE n.nspname='qb_migration' AND a.grantee=0 AND a.privilege_type='USAGE')")" = t
+          product_sql "REVOKE USAGE ON SCHEMA qb_migration FROM PUBLIC"
+          product_test valid
+          unset product_runtime_password
           test "$source_hash" = "$(python -B -m migration_integration.test_existing_adoption source-hash | sed -n 's/^SOURCE_SHA256=//p')"
           test "$checksum" = "$(sha256sum "$archive" | cut -d ' ' -f 1)"
           cleanup
