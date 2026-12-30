@@ -221,6 +221,7 @@ class QuizHttpTimingMiddleware:
 
 app=FastAPI()
 app.state.secure_startup_complete = False
+app.state.secure_dependency_ready = False
 app.state.secure_readiness_blocked = False
 readiness_slot = BoundedSemaphore(1)
 
@@ -234,12 +235,13 @@ def readiness_response(ready):
 
 
 class SecureStartupMiddleware:
-    """Fail closed for the versioned profile, even if ASGI lifespan is skipped."""
+    """Fence new traffic before startup and after an observed readiness fault."""
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if not app.state.secure_startup_complete:
+        if (not app.state.secure_startup_complete or not app.state.secure_dependency_ready
+                or app.state.secure_readiness_blocked):
             if scope["type"] == "http" and scope.get("path") != "/health/ready":
                 await readiness_response(False)(scope, receive, send)
                 return
@@ -264,9 +266,11 @@ def secure_readiness():
         try:
             ready = probe_versioned_runtime(engine)
         except StartupGuardError:
+            app.state.secure_dependency_ready = False
             app.state.secure_readiness_blocked = True
             return readiness_response(False)
-        return readiness_response(ready and app.state.secure_startup_complete)
+        app.state.secure_dependency_ready = ready and app.state.secure_startup_complete
+        return readiness_response(app.state.secure_dependency_ready)
     finally:
         readiness_slot.release()
 
@@ -374,6 +378,7 @@ def save_game(room_pin):
 async def restore_active_rooms():
     global closed_room_cleanup_task
     app.state.secure_startup_complete = False
+    app.state.secure_dependency_ready = False
     if DATABASE_SECURITY_MODE == 'versioned':
         verify_versioned_runtime_schema(engine)
         app.state.secure_readiness_blocked = False
@@ -410,6 +415,7 @@ async def restore_active_rooms():
     closed_room_cleanup_task=asyncio.create_task(cleanup_closed_rooms_periodically())
     telemetry.start()
     if DATABASE_SECURITY_MODE == 'versioned':
+        app.state.secure_dependency_ready = True
         app.state.secure_startup_complete = True
 
 
@@ -437,6 +443,7 @@ async def cleanup_closed_rooms_periodically():
 @app.on_event('shutdown')
 async def stop_closed_room_cleanup():
     app.state.secure_startup_complete = False
+    app.state.secure_dependency_ready = False
     await telemetry.stop()
     if closed_room_cleanup_task:
         closed_room_cleanup_task.cancel()

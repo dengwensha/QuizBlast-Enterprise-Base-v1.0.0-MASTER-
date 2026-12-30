@@ -208,12 +208,18 @@ jobs:
           echo "::add-mask::$admin_password"
           name="qb-physical-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           archive=""
+          readiness_dir=""
+          readiness_pid=""
           cleanup() {
+            if [ -n "$readiness_pid" ]; then kill "$readiness_pid" 2>/dev/null || true; wait "$readiness_pid" 2>/dev/null || true; fi
+            if [ -n "$readiness_dir" ]; then rm -rf -- "$readiness_dir"; fi
             if [ -n "$archive" ]; then rm -f "$archive"; fi
             docker rm -fv "$name" >/dev/null 2>&1
           }
           trap cleanup EXIT
-          docker run -d --name "$name" --publish 127.0.0.1::5432 \
+          # Pin a runner-local free port so stop/start tests the same endpoint.
+          host_port="$(python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+          docker run -d --name "$name" --publish "127.0.0.1:$host_port:5432" \
             -e POSTGRES_PASSWORD="$admin_password" postgres:16
           ready=0
           for attempt in $(seq 1 60); do
@@ -396,6 +402,57 @@ jobs:
           test "$(product_sql "SELECT version_num FROM qb_migration.alembic_version")" = 0001_baseline
           product_sql "UPDATE qb_migration.alembic_version SET version_num='0002_runtime_lock_columns'"
           startup_test valid
+          product_test valid
+          # A05-S03: runtime-only process, external owner-managed faults.
+          readiness_dir="$(mktemp -d "$RUNNER_TEMP/qb-readiness-XXXXXX")"
+          env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
+            QB_READINESS_EXCHANGE="$readiness_dir" \
+            timeout 180s python -u -B -m migration_integration.test_secure_readiness_recovery &
+          readiness_pid=$!
+          phase() {
+            for attempt in $(seq 1 60); do
+              if [ -f "$readiness_dir/$1" ]; then return 0; fi
+              kill -0 "$readiness_pid" 2>/dev/null || return 1
+              sleep 1
+            done
+            return 1
+          }
+          advance() { touch "$readiness_dir/$1.go"; }
+          phase ready
+          test "$(product_sql "SELECT pg_catalog.shobj_description(d.oid,'pg_database')='qb-product-fresh:$QB_TEST_MARKER' FROM pg_catalog.pg_database d WHERE d.datname=current_database()")" = t
+          docker stop --time 5 "$name" >/dev/null
+          test "$(docker inspect -f '{{.State.Running}}' "$name")" = false
+          advance ready
+          phase outage
+          docker start "$name" >/dev/null
+          ready=0
+          for attempt in $(seq 1 30); do
+            if docker exec "$name" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = 1
+          test "$(docker port "$name" 5432/tcp | sed -n 's/^127\.0\.0\.1://p')" = "$QB_TEST_PORT"
+          test "$(product_sql "SELECT pg_catalog.shobj_description(d.oid,'pg_database')='qb-product-fresh:$QB_TEST_MARKER' FROM pg_catalog.pg_database d WHERE d.datname=current_database()")" = t
+          advance outage
+          phase recovered
+          product_sql "UPDATE qb_migration.alembic_version SET version_num='0001_baseline'"
+          advance recovered
+          phase revision-rejected
+          test "$(product_sql "SELECT version_num FROM qb_migration.alembic_version")" = 0001_baseline
+          product_sql "UPDATE qb_migration.alembic_version SET version_num='0002_runtime_lock_columns'"
+          advance revision-rejected
+          phase revalidated
+          product_sql "REVOKE SELECT ON qb_migration.alembic_version FROM qb_test_product_runtime"
+          advance revalidated
+          phase metadata-rejected
+          test "$(product_sql "SELECT has_table_privilege('qb_test_product_runtime','qb_migration.alembic_version','SELECT')")" = f
+          product_sql "GRANT SELECT ON qb_migration.alembic_version TO qb_test_product_runtime"
+          advance metadata-rejected
+          wait "$readiness_pid"
+          readiness_pid=""
           product_test valid
           unset product_runtime_password
           test "$source_hash" = "$(python -B -m migration_integration.test_existing_adoption source-hash | sed -n 's/^SOURCE_SHA256=//p')"

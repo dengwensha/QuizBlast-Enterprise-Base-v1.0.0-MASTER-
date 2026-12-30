@@ -302,7 +302,9 @@ def probe_versioned_runtime(engine):
     except StartupGuardError:
         raise
     except (DBAPIError, TimeoutError) as error:
-        if _retryable_connection(error) or getattr(getattr(error, "orig", None), "pgcode", None) in ("57014", "55P03"):
+        if _retryable_connection(error) or getattr(getattr(error, "orig", None), "pgcode", None) in (
+            "57P01", "57P02", "57014", "55P03",
+        ):
             return False
         raise StartupGuardError("Runtime readiness database rejected") from None
     except Exception:

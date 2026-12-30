@@ -75,8 +75,8 @@ async def exercise(m, mode):
     print("PASS A05-S02: actual ASGI " + mode)
 
 
-def main():
-    require(len(sys.argv) == 2 and sys.argv[1] in {"valid", "version"}, "mode")
+def load_application():
+    """Configure and import the real app only for the verified CI fixture."""
     url, marker = configuration()
     check = create_engine(url, poolclass=NullPool, hide_parameters=True)
     try:
@@ -94,6 +94,12 @@ def main():
     os.environ["QB_PUBLISH_INITIAL_CONTENT"] = ""
     os.environ["QB_POLL_ENABLED"] = "0"
     import app.main as m
+    return m
+
+
+def main():
+    require(len(sys.argv) == 2 and sys.argv[1] in {"valid", "version"}, "mode")
+    m = load_application()
     try:
         asyncio.run(exercise(m, sys.argv[1]))
     finally:
