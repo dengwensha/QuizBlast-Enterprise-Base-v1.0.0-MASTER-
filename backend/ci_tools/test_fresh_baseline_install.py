@@ -141,6 +141,31 @@ class ActivationTransportTests(unittest.TestCase):
             run.assert_not_called()
 
 
+class NetworkHandoffPolicyTests(unittest.TestCase):
+    def test_internal_network_and_exact_endpoint_set(self):
+        from types import SimpleNamespace
+        from ci_tools.fresh_network_handoff import network_check
+        i = SimpleNamespace(project="qb-fresh-test", operation_id="op")
+        n = {"Id": "net", "Name": "qb-fresh-test-dbnet", "Driver": "bridge",
+             "Scope": "local", "Internal": True, "Labels": {
+                 "com.quizblast.fresh.operation": "op", "com.quizblast.fresh.project": i.project},
+             "Containers": {"pg": {}}}
+        network_check({"network": [n]}, i, "net", n["Name"], ["pg"])
+        for key, value in (("Internal", False), ("Containers", {"pg": {}, "foreign": {}})):
+            bad = dict(n, **{key: value})
+            with self.assertRaisesRegex(FreshTargetError, "^HANDOFF_NETWORK$"):
+                network_check({"network": [bad]}, i, "net", n["Name"], ["pg"])
+
+    def test_no_ports_rejects_published_port(self):
+        from ci_tools.fresh_network_handoff import no_ports
+        c = {"HostConfig.PortBindings": {}, "HostConfig.PublishAllPorts": False,
+             "NetworkSettings.Ports": {"5432/tcp": None}, "HostConfig.Privileged": False,
+             "HostConfig.Binds": None, "HostConfig.VolumesFrom": None}
+        self.assertTrue(no_ports(c))
+        c["HostConfig.PortBindings"] = {"5432/tcp": [{"HostPort": "5432"}]}
+        self.assertFalse(no_ports(c))
+
+
 class ToolImageTests(unittest.TestCase):
     def test_existing_compose_name_fallback_resolves_immutable_id(self):
         with patch.object(worker, '_run', side_effect=[

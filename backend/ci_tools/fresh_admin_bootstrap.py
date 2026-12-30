@@ -108,9 +108,19 @@ class AdminBootstrap:
         else:
             install(adapter, intent, allocated, live, image, credentials)
 
-    def activate_local(self, cid, system_id):
+    def activate_local(self, cid, system_id, *, network=False):
         from ci_tools.fresh_runtime_activation import activate
-        activate(cid, self._password, system_id)
+        if network:
+            self._network_secret = activate(cid, self._password, system_id, retain=True)
+        else:
+            activate(cid, self._password, system_id)
+
+    def handoff_local(self, adapter, intent, allocated, live, image, system_id):
+        from ci_tools.fresh_network_handoff import handoff
+        secret = getattr(self, '_network_secret', None)
+        require(secret is not None, 'HANDOFF_SECRET_MISSING')
+        self._network_secret = None
+        return handoff(adapter, intent, allocated, live, image, system_id, self._password, secret)
 
     def start(self, cid):
         result = _run(('container', 'start', _cid(cid)))

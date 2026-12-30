@@ -87,7 +87,7 @@ def _call(cid, role, sql, env):
     return _run(tuple(args), env, input_text=sql)
 
 
-def activate(cid, admin_password, system_id):
+def activate(cid, admin_password, system_id, *, retain=False):
     hosted_guard()
     require(re.fullmatch('[0-9a-f]{64}', admin_password) and admin_password != '0'*64
             and re.fullmatch('[1-9][0-9]{0,19}', system_id), 'ACTIVATION_IDENTITY')
@@ -108,4 +108,5 @@ def activate(cid, admin_password, system_id):
             and 'permission denied for table alembic_version' in denied.stderr, 'ACTIVATION_METADATA_WRITE')
     good = _call(cid, 'qb_local_runtime', _RUNTIME_SQL, {'PGPASSWORD': password})
     require(good.returncode == 0 and good.stdout.strip() == 't', 'ACTIVATION_RUNTIME_CHANGED')
-    # Credential is not returned or persisted; network remains disabled.
+    # Only the same-invocation controller may consume the handoff secret.
+    return password if retain else None
