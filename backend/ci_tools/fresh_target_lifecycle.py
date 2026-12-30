@@ -69,7 +69,11 @@ class FreshTargetLifecycle:
     def run_network_v2(self):
         return self._run(bootstrap=True, provision=True, install=True, versioned=True, activation=True, network=True)
 
-    def _run(self, *, bootstrap, provision=False, install=False, versioned=False, activation=False, network=False):
+    def run_application_v2(self):
+        return self._run(bootstrap=True, provision=True, install=True, versioned=True, activation=True,
+                         network=True, application=True)
+
+    def _run(self, *, bootstrap, provision=False, install=False, versioned=False, activation=False, network=False, application=False):
         with self._state_lock:
             require(self._state == 'NEW', 'LIFECYCLE_REPLAY')
             self._state = 'CONSUMED'
@@ -79,8 +83,8 @@ class FreshTargetLifecycle:
             locked = _PROCESS_LOCK.acquire(blocking=False)
             require(locked, 'LIFECYCLE_BUSY')
             admin = AdminBootstrap() if bootstrap else None
-            match = self._allocate_and_bind(admin, provision=provision, install=install, versioned=versioned, activation=activation, network=network)
-            self._set_state('NETWORK_TERMINAL' if network else 'RUNTIME_ACTIVATED_TERMINAL' if activation else 'VERSIONED_TERMINAL' if versioned else 'INSTALLED_TERMINAL' if install else 'PROVISIONED_TERMINAL' if provision else
+            match = self._allocate_and_bind(admin, provision=provision, install=install, versioned=versioned, activation=activation, network=network, application=application)
+            self._set_state('APPLICATION_TERMINAL' if application else 'NETWORK_TERMINAL' if network else 'RUNTIME_ACTIVATED_TERMINAL' if activation else 'VERSIONED_TERMINAL' if versioned else 'INSTALLED_TERMINAL' if install else 'PROVISIONED_TERMINAL' if provision else
                             'BOOTSTRAP_TERMINAL' if bootstrap else 'BOUND_TERMINAL')
             return match
         except BaseException:
@@ -102,7 +106,7 @@ class FreshTargetLifecycle:
                 'LIFECYCLE_VOLUME_CHANGED')
         return snapshot, fingerprints
 
-    def _allocate_and_bind(self, admin=None, *, provision=False, install=False, versioned=False, activation=False, network=False):
+    def _allocate_and_bind(self, admin=None, *, provision=False, install=False, versioned=False, activation=False, network=False, application=False):
         adapter, command = self._adapter, self._command
         engine = adapter.engine()
         op, data_id, sock_id = (secrets.token_hex(16) for _ in range(3))
@@ -215,7 +219,7 @@ class FreshTargetLifecycle:
                                 'ACTIVATION_TARGET_CHANGED')
                     if network:
                         self._set_state('NETWORK_HANDOFF')
-                        return admin.handoff_local(adapter, intent, allocated, installed, image, system_id)
+                        return admin.handoff_local(adapter, intent, allocated, installed, image, system_id, application=application)
                     return installed
                 return after
             return final

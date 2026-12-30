@@ -143,7 +143,7 @@ def verify_admin(cid, password, system_id):
     raise RuntimeError("HANDOFF_PG_NOT_READY")
 
 
-def handoff(adapter, intent, allocated, live, image, system_id, admin_password, runtime_password):
+def handoff(adapter, intent, allocated, live, image, system_id, admin_password, runtime_password, *, application=False):
     hosted_guard()
     i = live.allocation.intent
     require(re.fullmatch("[0-9a-f]{64}", runtime_password) and runtime_password != admin_password,
@@ -215,4 +215,8 @@ def handoff(adapter, intent, allocated, live, image, system_id, admin_password, 
     pg_check(container(final, cid), live.allocation, image, net, network_name, hba, running=True)
     require(not any(c["Id"] == tool for c in final["container"]), "HANDOFF_TOOL_REMAINS")
     verify_admin(cid, admin_password, system_id)
+    if application:
+        from ci_tools.fresh_application_chain import run_application
+        run_application(adapter, intent, live.allocation, cid, net, network_name, source, runtime_password)
+        verify_admin(cid, admin_password, system_id)
     return NetworkMatch(live.allocation, cid, net)

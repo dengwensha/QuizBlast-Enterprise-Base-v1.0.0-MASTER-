@@ -70,15 +70,16 @@ def main():
         raise FreshTargetError('FIXTURE_ACTIVATION_REPLAY_ACCEPTED')
     print('PASS A06-S03: exact V2 ACL staged under NOLOGIN; rollback; activated socket login, bad password and metadata write denied; no network')
     networked = FreshTargetLifecycle(DockerEvidence(), fixture_command)
-    networked.run_network_v2()
-    require(networked.state == 'NETWORK_TERMINAL', 'FIXTURE_NOT_NETWORKED')
+    networked.run_application_v2()
+    require(networked.state == 'APPLICATION_TERMINAL', 'FIXTURE_NOT_NETWORKED')
     try:
-        networked.run_network_v2()
+        networked.run_application_v2()
     except FreshTargetError as error:
         require(str(error) == 'LIFECYCLE_REPLAY', 'FIXTURE_WRONG_REJECTION')
     else:
         raise FreshTargetError('FIXTURE_NETWORK_REPLAY_ACCEPTED')
     print('PASS A06-S04: same fresh volumes and PG system; internal TCP runtime; exact V2 ACL; admin/migrator/other DB TCP rejected')
+    print('FRESH_APPLICATION_LIFECYCLE: PASS (same invocation; replay rejected)')
 
 
 

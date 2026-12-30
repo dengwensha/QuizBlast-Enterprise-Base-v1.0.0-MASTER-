@@ -1,0 +1,40 @@
+# Hosted CI-only overlay for docker-compose.secure-ci.yml; no DB service/volume.
+# Images are tagged from the already built, inspected CI images by the controller.
+services:
+  redis:
+    image: ${QB_CI_FRESH_REDIS_IMAGE:?CI image required}
+    restart: "no"
+    networks: [app]
+
+  pptx:
+    image: ${QB_CI_FRESH_PPTX_IMAGE:?CI image required}
+    restart: "no"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    pids_limit: 128
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
+    volumes:
+      - pptx_ipc:/ipc
+      - "./deploy/local-fonts:/usr/local/share/fonts/qb-aptos:ro"
+
+  backend:
+    image: ${QB_CI_FRESH_BACKEND_IMAGE:?CI image required}
+    mem_limit: 1g
+    environment:
+      QB_POLL_ENABLED: "1"
+    depends_on:
+      redis:
+        condition: service_started
+      pptx:
+        condition: service_started
+    volumes:
+      - pptx_ipc:/ipc:ro
+
+  frontend:
+    image: ${QB_CI_FRESH_FRONTEND_IMAGE:?CI image required}
+
+volumes:
+  pptx_ipc:
