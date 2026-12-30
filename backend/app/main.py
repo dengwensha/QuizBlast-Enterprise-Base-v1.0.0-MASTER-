@@ -1,7 +1,7 @@
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Header, UploadFile, File, HTTPException, Request
 from starlette.websockets import WebSocketState
-from starlette.responses import Response
+from starlette.responses import Response, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, Boolean, String, ForeignKey, DateTime, or_, and_
@@ -22,7 +22,10 @@ from app.routes.poll_join import create_poll_join_router
 from app.routes.poll_results import create_poll_results_router
 from app.routes.quiz_reports import create_quiz_reports_router
 from app.services.poll_store import register_poll_models
-from app.services.runtime_schema_guard import verify_runtime_schema
+from app.services.runtime_schema_guard import (
+    StartupGuardError, verify_runtime_schema, verify_versioned_runtime_schema,
+    probe_versioned_runtime,
+)
 from app.services.poll_import_store import register_poll_import_model
 from app.services.event_store import register_event_model, register_event_game_models, register_event_report_model, register_event_retention_model, register_event_agenda_model, register_event_run_model, register_event_deck_model, register_event_step_game_models
 from app.services.room_creation import RoomBuilder
@@ -68,6 +71,9 @@ from app.services.http_perimeter import (
 DATABASE_URL=os.getenv('DATABASE_URL')
 if not DATABASE_URL:
     raise RuntimeError('DATABASE_URL env var not set')
+DATABASE_SECURITY_MODE=os.getenv('QB_DATABASE_SECURITY_MODE', 'legacy')
+if DATABASE_SECURITY_MODE not in ('legacy', 'versioned'):
+    raise RuntimeError('QB_DATABASE_SECURITY_MODE must be legacy or versioned')
 SECRET_KEY=os.getenv('SECRET_KEY')
 if not SECRET_KEY:
     raise RuntimeError('SECRET_KEY env var not set')
@@ -186,8 +192,9 @@ PollDefinition, PollSession, PollParticipant, PollVote = register_poll_models(Ba
 PollImportBatch = register_poll_import_model(Base)
 
 # The schema is provisioned independently; runtime never repairs it.
-verify_runtime_schema(engine)
-print('PostgreSQL connected.')
+if DATABASE_SECURITY_MODE == 'legacy':
+    verify_runtime_schema(engine)
+    print('PostgreSQL connected.')
 
 class QuizHttpTimingMiddleware:
     """Emit application time for the isolated load runner."""
@@ -213,6 +220,56 @@ class QuizHttpTimingMiddleware:
 
 
 app=FastAPI()
+app.state.secure_startup_complete = False
+app.state.secure_readiness_blocked = False
+readiness_slot = BoundedSemaphore(1)
+
+
+def readiness_response(ready):
+    return JSONResponse(
+        {"status": "ready" if ready else "not-ready"},
+        status_code=200 if ready else 503,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+class SecureStartupMiddleware:
+    """Fail closed for the versioned profile, even if ASGI lifespan is skipped."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if not app.state.secure_startup_complete:
+            if scope["type"] == "http" and scope.get("path") != "/health/ready":
+                await readiness_response(False)(scope, receive, send)
+                return
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1013})
+                return
+        await self.app(scope, receive, send)
+
+
+if DATABASE_SECURITY_MODE == 'versioned':
+    app.add_middleware(SecureStartupMiddleware)
+
+
+@app.get('/health/ready', include_in_schema=False)
+def secure_readiness():
+    if (DATABASE_SECURITY_MODE != 'versioned' or not app.state.secure_startup_complete
+            or app.state.secure_readiness_blocked or not readiness_slot.acquire(blocking=False)):
+        return readiness_response(False)
+    try:
+        if not app.state.secure_startup_complete or app.state.secure_readiness_blocked:
+            return readiness_response(False)
+        try:
+            ready = probe_versioned_runtime(engine)
+        except StartupGuardError:
+            app.state.secure_readiness_blocked = True
+            return readiness_response(False)
+        return readiness_response(ready and app.state.secure_startup_complete)
+    finally:
+        readiness_slot.release()
+
 if telemetry.enabled:
     app.add_middleware(QuizHttpTimingMiddleware)
 app.add_middleware(
@@ -316,6 +373,10 @@ def save_game(room_pin):
 @app.on_event('startup')
 async def restore_active_rooms():
     global closed_room_cleanup_task
+    app.state.secure_startup_complete = False
+    if DATABASE_SECURITY_MODE == 'versioned':
+        verify_versioned_runtime_schema(engine)
+        app.state.secure_readiness_blocked = False
     with db_session() as db:
         snapshots=[]
         publish_status = publish_if_requested(
@@ -348,6 +409,8 @@ async def restore_active_rooms():
             game_tasks[pin]=asyncio.create_task(game_loop(pin))
     closed_room_cleanup_task=asyncio.create_task(cleanup_closed_rooms_periodically())
     telemetry.start()
+    if DATABASE_SECURITY_MODE == 'versioned':
+        app.state.secure_startup_complete = True
 
 
 def purge_closed_room_batches():
@@ -373,6 +436,7 @@ async def cleanup_closed_rooms_periodically():
 
 @app.on_event('shutdown')
 async def stop_closed_room_cleanup():
+    app.state.secure_startup_complete = False
     await telemetry.stop()
     if closed_room_cleanup_task:
         closed_room_cleanup_task.cancel()

@@ -274,3 +274,36 @@ def verify_versioned_runtime_schema(engine, *, sleep=time.sleep):
         _check_versioned_security(conn, role, database)
 
     _verify_runtime(engine, check, sleep)
+
+
+def probe_versioned_runtime(engine):
+    """Single, bounded-operation, read-only identity/revision readiness probe.
+
+    Unavailability is false; confirmed identity/revision or non-transient
+    database rejection requires full startup revalidation.
+    """
+    try:
+        with engine.connect() as conn:
+            with conn.begin():
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                conn.execute(text("SET LOCAL statement_timeout = '5s'"))
+                conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+                row = conn.execute(text("""
+                    SELECT current_database(), current_user, session_user
+                """)).one()
+                if tuple(row) != (engine.url.database, engine.url.username, engine.url.username):
+                    raise StartupGuardError("Runtime readiness identity rejected")
+                revisions = conn.execute(text("""
+                    SELECT version_num FROM qb_migration.alembic_version LIMIT 2
+                """)).scalars().all()
+                if revisions != [EXPECTED_REVISION]:
+                    raise StartupGuardError("Runtime readiness revision rejected")
+        return True
+    except StartupGuardError:
+        raise
+    except (DBAPIError, TimeoutError) as error:
+        if _retryable_connection(error) or getattr(getattr(error, "orig", None), "pgcode", None) in ("57014", "55P03"):
+            return False
+        raise StartupGuardError("Runtime readiness database rejected") from None
+    except Exception:
+        raise StartupGuardError("Runtime readiness check failed") from None

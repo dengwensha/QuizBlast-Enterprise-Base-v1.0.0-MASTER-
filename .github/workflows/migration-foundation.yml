@@ -384,6 +384,19 @@ jobs:
           docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d qb_product_fresh -c "ALTER ROLE qb_test_product_runtime NOCREATEDB"
           guard_test valid
           product_test valid
+          # A05-S02: existing pinned application dependencies; no new packages.
+          python -m pip install --disable-pip-version-check --no-deps -r requirements.txt
+          python -m pip check
+          startup_test() {
+            env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
+              python -B -m migration_integration.test_secure_startup "$1"
+          }
+          product_sql "UPDATE qb_migration.alembic_version SET version_num='0001_baseline'"
+          startup_test version
+          test "$(product_sql "SELECT version_num FROM qb_migration.alembic_version")" = 0001_baseline
+          product_sql "UPDATE qb_migration.alembic_version SET version_num='0002_runtime_lock_columns'"
+          startup_test valid
+          product_test valid
           unset product_runtime_password
           test "$source_hash" = "$(python -B -m migration_integration.test_existing_adoption source-hash | sed -n 's/^SOURCE_SHA256=//p')"
           test "$checksum" = "$(sha256sum "$archive" | cut -d ' ' -f 1)"
