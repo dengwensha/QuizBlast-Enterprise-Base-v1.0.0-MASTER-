@@ -346,6 +346,44 @@ jobs:
           test "$(product_sql "SELECT EXISTS(SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a WHERE n.nspname='qb_migration' AND a.grantee=0 AND a.privilege_type='USAGE')")" = t
           product_sql "REVOKE USAGE ON SCHEMA qb_migration FROM PUBLIC"
           product_test valid
+          # A05-S01: use the candidate application guard, not a duplicate test validator.
+          guard_test() {
+            env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
+              python -B -m migration_integration.test_versioned_runtime_guard "$1"
+          }
+          guard_test valid
+          product_sql "UPDATE qb_migration.alembic_version SET version_num='0001_baseline'"
+          guard_test version
+          test "$(product_sql "SELECT version_num FROM qb_migration.alembic_version")" = 0001_baseline
+          product_sql "DELETE FROM qb_migration.alembic_version"
+          guard_test version
+          test "$(product_sql "SELECT count(*) FROM qb_migration.alembic_version")" = 0
+          product_sql "INSERT INTO qb_migration.alembic_version VALUES ('0002_runtime_lock_columns'),('unknown_revision')"
+          guard_test version
+          test "$(product_sql "SELECT count(*) FROM qb_migration.alembic_version")" = 2
+          product_sql "DELETE FROM qb_migration.alembic_version WHERE version_num='unknown_revision'"
+          product_sql "GRANT UPDATE(version_num) ON qb_migration.alembic_version TO qb_test_product_runtime"
+          guard_test metadata
+          test "$(product_sql "SELECT has_column_privilege('qb_test_product_runtime','qb_migration.alembic_version','version_num','UPDATE')")" = t
+          product_sql "REVOKE UPDATE(version_num) ON qb_migration.alembic_version FROM qb_test_product_runtime"
+          product_sql "REVOKE UPDATE(qb_lock_constant) ON public.quizzes FROM qb_test_product_runtime"
+          guard_test lock
+          test "$(product_sql "SELECT has_column_privilege('qb_test_product_runtime','public.quizzes','qb_lock_constant','UPDATE')")" = f
+          product_sql "GRANT UPDATE(qb_lock_constant) ON public.quizzes TO qb_test_product_runtime"
+          product_sql "ALTER TABLE public.quizzes DROP CONSTRAINT ck_quizzes_qb_lock_constant"
+          guard_test lock
+          test "$(product_sql "SELECT count(*) FROM pg_constraint WHERE conrelid='public.quizzes'::regclass AND conname='ck_quizzes_qb_lock_constant'")" = 0
+          product_sql "ALTER TABLE public.quizzes ADD CONSTRAINT ck_quizzes_qb_lock_constant CHECK (qb_lock_constant = true)"
+          product_sql "GRANT USAGE ON SCHEMA qb_migration TO PUBLIC"
+          guard_test public
+          test "$(product_sql "SELECT EXISTS(SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a WHERE n.nspname='qb_migration' AND a.grantee=0)")" = t
+          product_sql "REVOKE USAGE ON SCHEMA qb_migration FROM PUBLIC"
+          docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d qb_product_fresh -c "ALTER ROLE qb_test_product_runtime CREATEDB"
+          guard_test role
+          test "$(product_sql "SELECT rolcreatedb FROM pg_roles WHERE rolname='qb_test_product_runtime'")" = t
+          docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d qb_product_fresh -c "ALTER ROLE qb_test_product_runtime NOCREATEDB"
+          guard_test valid
+          product_test valid
           unset product_runtime_password
           test "$source_hash" = "$(python -B -m migration_integration.test_existing_adoption source-hash | sed -n 's/^SOURCE_SHA256=//p')"
           test "$checksum" = "$(sha256sum "$archive" | cut -d ' ' -f 1)"

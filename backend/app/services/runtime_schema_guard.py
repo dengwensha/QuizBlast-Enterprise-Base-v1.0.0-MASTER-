@@ -134,7 +134,7 @@ def _retryable_connection(error):
     return code is None or code.startswith("08") or code == "57P03"
 
 
-def verify_runtime_schema(engine, *, sleep=time.sleep):
+def _verify_runtime(engine, check, sleep):
     """Bound connection attempts; never retry a failed schema check."""
     if engine.dialect.name != "postgresql":
         raise StartupGuardError("Runtime PostgreSQL required")
@@ -153,9 +153,124 @@ def verify_runtime_schema(engine, *, sleep=time.sleep):
         try:
             with conn:
                 with conn.begin():
-                    _check_schema(conn)
+                    check(conn)
             return
         except StartupGuardError:
             raise
         except Exception:
             raise StartupGuardError("Runtime schema check failed") from None
+
+
+def verify_runtime_schema(engine, *, sleep=time.sleep):
+    """Legacy compatibility gate; unchanged until explicit startup integration."""
+    _verify_runtime(engine, _check_schema, sleep)
+
+
+EXPECTED_REVISION = "0002_runtime_lock_columns"
+LOCK_TABLES = frozenset({
+    "quizzes", "event_game_sessions", "event_step_sessions", "published_quiz_sets",
+})
+
+
+def _check_versioned_security(conn, role, database):
+    # All checks share the compatibility gate's read-only snapshot.
+    identity = conn.execute(text("""
+        SELECT current_database(), current_user, session_user,
+               r.rolcanlogin AND NOT (r.rolinherit OR r.rolsuper OR r.rolcreatedb
+                   OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+                   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+                                   WHERE m.member=r.oid)
+                   AND d.datdba<>r.oid
+                   AND pg_catalog.has_database_privilege(current_user,d.oid,'CONNECT')
+                   AND NOT pg_catalog.has_database_privilege(current_user,d.oid,'CONNECT WITH GRANT OPTION')
+                   AND NOT pg_catalog.has_database_privilege(current_user,d.oid,'CREATE')
+                   AND NOT pg_catalog.has_database_privilege(current_user,d.oid,'TEMP')
+        FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.rolname=current_user
+        WHERE d.datname=current_database()
+    """)).one()
+    if tuple(identity[:3]) != (database, role, role) or identity[3] is not True:
+        raise StartupGuardError("Runtime role or identity rejected")
+
+    schemas = conn.execute(text("""
+        SELECT n.nspname,
+               pg_catalog.pg_get_userbyid(n.nspowner)<>current_user
+               AND pg_catalog.has_schema_privilege(current_user,n.oid,'USAGE')
+               AND NOT pg_catalog.has_schema_privilege(current_user,n.oid,'USAGE WITH GRANT OPTION')
+               AND NOT pg_catalog.has_schema_privilege(current_user,n.oid,'CREATE')
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(
+                   COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
+                   WHERE a.grantee=0)
+        FROM pg_catalog.pg_namespace n WHERE n.nspname IN ('public','qb_migration')
+    """)).tuples().all()
+    if set(schemas) != {("public", True), ("qb_migration", True)}:
+        raise StartupGuardError("Runtime schema privileges rejected")
+    if conn.execute(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname IN ('public','qb_migration')
+              AND pg_catalog.pg_get_userbyid(c.relowner)=current_user
+        )
+    """)).scalar_one():
+        raise StartupGuardError("Runtime object ownership rejected")
+
+    metadata = conn.execute(text("""
+        SELECT c.relkind='r' AND NOT (c.relrowsecurity OR c.relforcerowsecurity)
+            AND pg_catalog.has_table_privilege(current_user,c.oid,'SELECT')
+            AND NOT pg_catalog.has_any_column_privilege(current_user,c.oid,'SELECT WITH GRANT OPTION')
+            AND NOT pg_catalog.has_any_column_privilege(current_user,c.oid,'INSERT')
+            AND NOT pg_catalog.has_any_column_privilege(current_user,c.oid,'UPDATE')
+            AND NOT pg_catalog.has_any_column_privilege(current_user,c.oid,'REFERENCES')
+            AND NOT pg_catalog.has_table_privilege(current_user,c.oid,'DELETE')
+            AND NOT pg_catalog.has_table_privilege(current_user,c.oid,'TRUNCATE')
+            AND NOT pg_catalog.has_table_privilege(current_user,c.oid,'TRIGGER')
+            AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(
+                COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner))) a WHERE a.grantee=0)
+            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+                WHERE a.attrelid=c.oid AND acl.grantee=0)
+        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='qb_migration' AND c.relname='alembic_version'
+    """)).scalar_one_or_none()
+    if metadata is not True:
+        raise StartupGuardError("Runtime revision privileges rejected")
+    versions = conn.execute(text("""
+        SELECT version_num FROM qb_migration.alembic_version LIMIT 2
+    """)).scalars().all()
+    if versions != [EXPECTED_REVISION]:
+        raise StartupGuardError("Runtime migration revision rejected")
+
+    locks = conn.execute(text("""
+        SELECT c.relname, a.attnotnull
+               AND a.atttypid='pg_catalog.bool'::pg_catalog.regtype
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attrdef d
+                   WHERE d.adrelid=c.oid AND d.adnum=a.attnum
+                     AND pg_catalog.pg_get_expr(d.adbin,d.adrelid)='true')
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k
+                   WHERE k.conrelid=c.oid AND k.contype='c' AND k.convalidated
+                     AND k.conname='ck_' || c.relname || '_qb_lock_constant'
+                     AND pg_catalog.pg_get_constraintdef(k.oid)='CHECK ((qb_lock_constant = true))')
+               AND pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,'UPDATE')
+               AND NOT pg_catalog.has_column_privilege(current_user,c.oid,a.attnum,'UPDATE WITH GRANT OPTION')
+               AND NOT pg_catalog.has_table_privilege(current_user,c.oid,'UPDATE')
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
+        WHERE n.nspname='public' AND c.relkind='r' AND a.attname='qb_lock_constant'
+            AND a.attnum>0 AND NOT a.attisdropped
+    """)).tuples().all()
+    if set(locks) != {(table, True) for table in LOCK_TABLES}:
+        raise StartupGuardError("Runtime lock column privileges rejected")
+
+
+def verify_versioned_runtime_schema(engine, *, sleep=time.sleep):
+    """V2 startup candidate; does not replace full migration/ACL validation."""
+    role, database = engine.url.username, engine.url.database
+    if not role or not database:
+        raise StartupGuardError("Runtime identity configuration rejected")
+
+    def check(conn):
+        _check_schema(conn)
+        _check_versioned_security(conn, role, database)
+
+    _verify_runtime(engine, check, sleep)
