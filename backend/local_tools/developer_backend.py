@@ -101,14 +101,14 @@ class DeveloperBackend(DeveloperStage):
         value=one(self.output(("network","inspect",self.network_id)))
         check_network(value,self.network_id,self.network_name,labels(self.project,self.operation,"dbnet"),allowed)
 
-    def pg_network_check(self, running):
+    def pg_network_check(self, running, stopped=False):
         self.engine_guard()
         self.verify_allocations(self.pg_id)
         self.network_check({self.pg_id} | ({self.app_id} if self.app_id else set()) if running else set())
         mounts=self.pg_mounts() | {handoff.HBA_DEST:("bind",None,self.hba,False)}
         v=one(self.output(("container","inspect",self.pg_id)))
         check_container(v,self.pg_id,self.pg_name,self.pg_image,labels(self.project,self.operation,"network-pg"),
-                        mounts,running,network=(self.network_id,self.network_name))
+                        mounts,running,network=(self.network_id,self.network_name),stopped=stopped)
         cfg=v["Config"]
         require(cfg.get("Entrypoint")==["postgres"] and cfg.get("User")=="postgres"
                 and cfg.get("Cmd")==list(handoff.PG_CMD)

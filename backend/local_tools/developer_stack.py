@@ -125,7 +125,7 @@ class DeveloperStack(DeveloperBackend):
                 "DEV_STACK_CONTAINER_IDS")
         return ids
 
-    def check_resources(self,active):
+    def check_resources(self,active,pg_running=True):
         n=one(self.output(("network","inspect",self.app_net_id or self.app_net)))
         labels=n.get("Labels") or {}
         require(n.get("Name")==self.app_net and n.get("Driver")=="bridge" and n.get("Scope")=="local"
@@ -150,9 +150,9 @@ class DeveloperStack(DeveloperBackend):
         self.ipc_fingerprint=fp
         require(self.consumers(self.ipc)=={self.ids["backend"],self.ids["pptx"]},"DEV_STACK_IPC_CONSUMERS")
         self.verify_allocations(self.pg_id)
-        self.network_check({self.pg_id}|({self.ids["backend"]} if "backend" in active else set()))
+        self.network_check(({self.pg_id} if pg_running else set())|({self.ids["backend"]} if "backend" in active else set()))
 
-    def check_service(self,k,running):
+    def check_service(self,k,running,stopped=False):
         cid=self.ids[k]
         c=one(self.output(("container","inspect",cid)))
         cfg,host,state,net=(c[z] for z in ("Config","HostConfig","State","NetworkSettings"))
@@ -161,8 +161,11 @@ class DeveloperStack(DeveloperBackend):
                 and labels.get("com.docker.compose.project")==self.stack
                 and labels.get("com.docker.compose.service")==k
                 and all(labels.get(n)==v for n,v in self.stack_labels().items())
-                and state.get("Running") is running and state.get("Status")==("running" if running else "created")
+                and state.get("Running") is running and state.get("Status")==("running" if running else "exited" if stopped else "created")
                 and not state.get("Restarting") and c.get("RestartCount")==0,"DEV_STACK_SERVICE_IDENTITY")
+        if stopped:
+            require(not state.get("OOMKilled") and state.get("ExitCode") in ((0,143,137) if k=="pptx" else (0,143)),
+                    "DEV_STACK_STOP_EXIT")
         require(not host.get("Privileged") and not host.get("PublishAllPorts") and not host.get("CapAdd")
                 and not host.get("Devices") and not host.get("VolumesFrom") and host.get("PidMode")!="host"
                 and host.get("IpcMode")!="host" and (host.get("RestartPolicy") or {}).get("Name") in ("no",""),
@@ -212,12 +215,12 @@ class DeveloperStack(DeveloperBackend):
                         or n in {"SECRET_KEY","GITHUB_ACTIONS","RUNNER_ENVIRONMENT","DOCKER_HOST"}) for n in env),
                 "DEV_STACK_SERVICE_ENV")
 
-    def verify_stack(self,active):
+    def verify_stack(self,active,stopped=None,pg_running=True):
         self.engine_guard()
         require(self.get_ids()==self.ids,"DEV_STACK_ID_CHANGED")
-        self.check_resources(active)
+        self.check_resources(active,pg_running)
         for k in SERVICES:
-            self.check_service(k,k in active)
+            self.check_service(k,k in active,stopped=k in (stopped or set()))
 
     def start_stack(self,system):
         self.prepare_images()

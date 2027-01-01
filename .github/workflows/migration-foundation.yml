@@ -274,6 +274,26 @@ jobs:
             test "$(docker container inspect --format '{{.State.Running}}' "$cid")" = false
           done
           echo "PASS A07-08-S04: fresh developer Compose loopback proxy, runtime auth/quiz/poll/event and Redis/PPTX, stopped backend not-ready"
+      - name: Verify developer receipt-bound persistence and lifecycle
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/qb-dev-lifecycle-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          create="$(python -B -m local_tools.developer_lifecycle --create "$file" --smoke-poll)"
+          python -c 'import json,sys; a=json.loads(sys.argv[1]); assert a["status"]=="created" and a["poll_enabled"] is True' "$create"
+          # A foreign operation receipt must fail before touching the real target.
+          foreign="$file.foreign"
+          python -c 'import json,sys; p=json.load(open(sys.argv[1])); p["operation"]="0"*64; json.dump(p,open(sys.argv[2],"x"))' "$file" "$foreign"
+          if python -B -m local_tools.developer_lifecycle --stop "$foreign"; then
+            echo "FAIL: foreign lifecycle receipt accepted"; exit 1
+          fi
+          stopped="$(python -B -m local_tools.developer_lifecycle --stop "$file")"
+          restarted="$(python -B -m local_tools.developer_lifecycle --start "$file")"
+          python -c 'import json,sys; a,b,c=map(json.loads,sys.argv[1:]); assert [x["status"] for x in (a,b,c)]==["created","stopped","started"] and c["persistence_verified"] is True and all(a[k]==b[k]==c[k] for k in ("project","commit","postgres_container_id","containers","frontend_url"))' "$create" "$stopped" "$restarted"
+          final="$(python -B -m local_tools.developer_lifecycle --stop "$file")"
+          python -c 'import json,sys; a,b=map(json.loads,sys.argv[1:]); assert b["status"]=="stopped" and all(a[k]==b[k] for k in ("project","postgres_container_id","containers"))' "$create" "$final"
+          echo "PASS A07-08-S05: separate receipt-bound lifecycle invocations, same IDs/volumes/system, persisted synthetic data, foreign receipt rejected"
       - name: Provision disposable PostgreSQL and run physical tests
         shell: bash
         working-directory: backend
