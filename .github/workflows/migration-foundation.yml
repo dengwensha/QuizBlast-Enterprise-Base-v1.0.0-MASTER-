@@ -430,6 +430,19 @@ jobs:
           product_sql "UPDATE qb_migration.alembic_version SET version_num='0002_runtime_lock_columns'"
           startup_test valid
           product_test valid
+          # A07-07-S04: real V2 guard rejection of synthetic V3 and isolated V3 validation.
+          v3_guard_test() {
+            env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
+              python -B -m migration_integration.test_synthetic_v3_guard "$1"
+          }
+          v3_guard_test target
+          v3_guard_test shipped
+          for v3_fault in version key metadata; do
+            python -B -m migration_integration.test_synthetic_v3_guard fault "$v3_fault"
+            v3_guard_test "$v3_fault"
+            python -B -m migration_integration.test_synthetic_v3_guard restore "$v3_fault"
+            v3_guard_test valid
+          done
           # A05-S03: runtime-only process, external owner-managed faults.
           readiness_dir="$(mktemp -d "$RUNNER_TEMP/qb-readiness-XXXXXX")"
           env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
