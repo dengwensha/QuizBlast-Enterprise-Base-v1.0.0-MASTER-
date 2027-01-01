@@ -259,6 +259,8 @@ jobs:
           COMMENT ON DATABASE qb_adoption_target IS 'qb-adoption-target:$QB_TEST_MARKER';
           CREATE DATABASE qb_product_fresh OWNER qb_test_migrator;
           COMMENT ON DATABASE qb_product_fresh IS 'qb-product-fresh:$QB_TEST_MARKER';
+          CREATE DATABASE qb_schema_package_test OWNER qb_test_migrator;
+          COMMENT ON DATABASE qb_schema_package_test IS 'qb-schema-package-test:$QB_TEST_MARKER';
           CREATE DATABASE qb_product_copy OWNER qb_test_migrator;
           COMMENT ON DATABASE qb_product_copy IS 'qb-product-copy:$QB_TEST_MARKER';
           SQL
@@ -345,6 +347,8 @@ jobs:
           CREATE ROLE qb_test_product_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$product_runtime_password';
           SQL
           docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U qb_test_migrator -d qb_product_fresh --single-transaction < migration_integration/product_runtime_grants.sql
+          # A07-07-S02: test-only V3 transition on a separate disposable target.
+          python -B -m unittest migration_integration.test_synthetic_v3_transition -v
           product_sql() { docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U qb_test_migrator -d qb_product_fresh -Atc "$1"; }
           product_test() {
             env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
