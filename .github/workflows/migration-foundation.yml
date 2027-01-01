@@ -214,6 +214,21 @@ jobs:
           test "$rejection" = DEV_ENV_OVERRIDE
           test "$(resource_ids)" = "$before"
           echo "PASS A07-08-S01: actual local hosted Docker read-only plan, remote override denied, resource inventory unchanged"
+      - name: Verify developer fresh V2 stage on separate Docker target
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$(python -B -m local_tools.developer_stage --stage-fresh-developer-db)"
+          read -r cid project < <(printf '%s\n' "$receipt" | python -c 'import json,re,sys; p=json.load(sys.stdin); assert p["status"]=="staged-nologin" and p["application_started"] is False and p["runtime_login"] is False and p["resume_supported"] is False and re.fullmatch("[0-9a-f]{64}",p["postgres_container_id"]) and re.fullmatch("qb-dev-[0-9a-f]{16}",p["project"]); print(p["postgres_container_id"],p["project"])')
+          test "$(docker container inspect --format '{{index .Config.Labels "com.quizblast.dev.project"}}' "$cid")" = "$project"
+          test "$(docker container inspect --format '{{.HostConfig.NetworkMode}}' "$cid")" = none
+          test "$(docker container inspect --format '{{.State.Running}}' "$cid")" = true
+          # Hosted evidence only: stop this verified disposable container by full ID.
+          # No volume pruning/deletion or automatic local cleanup.
+          docker container stop --time 5 "$cid" >/dev/null
+          test "$(docker container inspect --format '{{.State.Running}}' "$cid")" = false
+          echo "PASS A07-08-S02: actual developer stage, pinned V2 305/305, exact ACL, runtime NOLOGIN, verified disposable target stopped"
       - name: Provision disposable PostgreSQL and run physical tests
         shell: bash
         working-directory: backend

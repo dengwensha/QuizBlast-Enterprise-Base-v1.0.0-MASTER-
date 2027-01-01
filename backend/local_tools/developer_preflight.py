@@ -197,6 +197,7 @@ def plan(args, env, *, root=ROOT, runner=invoke, token_factory=secrets.token_hex
         "operation": "plan-only",
         "commit": head,
         "context": context,
+        "local_endpoint": endpoint,
         "engine_fingerprint": engine,
         "compose_version": compose,
         "project": project,

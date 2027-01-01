@@ -1,7 +1,8 @@
-"""Hosted fresh target only: atomic pinned V1 + V2 + revision metadata.
+"""Atomic pinned V1 + V2 and ACL for checked fresh socket-only targets.
 
-No arbitrary target/SQL, runtime activation, normal Alembic env.py or operator
-entry point. Called only by the inspected, network-none installer worker.
+The public run() entry remains hosted-only. The internal database operations
+are also reused by the separately guarded developer V2 stage worker. No
+arbitrary target/SQL, runtime activation or normal Alembic env.py.
 """
 import hashlib
 import os
