@@ -443,6 +443,51 @@ jobs:
             python -B -m migration_integration.test_synthetic_v3_guard restore "$v3_fault"
             v3_guard_test valid
           done
+          # A07-07-S05: second disposable PG16; separate staged NOLOGIN role.
+          (
+            set -euo pipefail
+            s05_name="$name-v3-package"
+            trap 'docker rm -fv "$s05_name" >/dev/null 2>&1 || true' EXIT
+            export QB_TEST_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+            export QB_TEST_MARKER="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+            s05_admin="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+            s05_runtime="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+            echo "::add-mask::$QB_TEST_PASSWORD"
+            echo "::add-mask::$QB_TEST_MARKER"
+            echo "::add-mask::$s05_admin"
+            echo "::add-mask::$s05_runtime"
+            docker run -d --name "$s05_name" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="$s05_admin" postgres:16
+            s05_ready=0
+            for attempt in $(seq 1 60); do
+              if docker exec "$s05_name" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+                s05_ready=1
+                break
+              fi
+              sleep 1
+            done
+            test "$s05_ready" = 1
+            export QB_TEST_PORT="$(docker port "$s05_name" 5432/tcp | sed -n 's/^127\.0\.0\.1://p')"
+            test -n "$QB_TEST_PORT"
+            docker exec -i "$s05_name" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres >/dev/null <<SQL
+          CREATE ROLE qb_test_migrator LOGIN PASSWORD '$QB_TEST_PASSWORD' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          CREATE ROLE qb_test_product_runtime NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$s05_runtime';
+          CREATE DATABASE qb_schema_package_test OWNER qb_test_migrator;
+          COMMENT ON DATABASE qb_schema_package_test IS 'qb-schema-package-test:$QB_TEST_MARKER';
+          CREATE DATABASE qb_schema_package_fresh OWNER qb_test_migrator;
+          COMMENT ON DATABASE qb_schema_package_fresh IS 'qb-schema-package-fresh:$QB_TEST_MARKER';
+          SQL
+            python -B -m unittest migration_integration.test_synthetic_v3_integrated.IntegratedPackageTests.test_integrated -v
+            env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$s05_runtime" \
+              python -B -m migration_integration.test_synthetic_v3_integrated before
+            test "$(docker exec "$s05_name" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atc "SELECT count(*)=2 FROM pg_catalog.pg_database d WHERE pg_catalog.pg_get_userbyid(d.datdba)='qb_test_migrator' AND ((datname='qb_schema_package_test' AND pg_catalog.shobj_description(d.oid,'pg_database')='qb-schema-package-test:$QB_TEST_MARKER') OR (datname='qb_schema_package_fresh' AND pg_catalog.shobj_description(d.oid,'pg_database')='qb-schema-package-fresh:$QB_TEST_MARKER'))")" = t
+            test "$(docker exec "$s05_name" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atc "SELECT NOT rolcanlogin AND NOT rolinherit AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) FROM pg_catalog.pg_roles WHERE rolname='qb_test_product_runtime'")" = t
+            docker exec "$s05_name" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "ALTER ROLE qb_test_product_runtime LOGIN" >/dev/null
+            env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$s05_runtime" \
+              python -B -m migration_integration.test_synthetic_v3_integrated after
+            docker rm -fv "$s05_name" >/dev/null
+            test -z "$(docker ps -aq --filter "name=^/${s05_name}$")"
+            trap - EXIT
+          )
           # A05-S03: runtime-only process, external owner-managed faults.
           readiness_dir="$(mktemp -d "$RUNNER_TEMP/qb-readiness-XXXXXX")"
           env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
