@@ -1,0 +1,71 @@
+# Developer-only application stack, attached to a freshly verified V2 DB.
+# The developer controller is the sole supported launcher; no DB service.
+x-dev-labels: &dev_labels
+  com.quizblast.dev.project: ${QB_DEV_PROJECT:?Developer project required}
+  com.quizblast.dev.operation: ${QB_DEV_OPERATION:?Developer operation required}
+services:
+  redis:
+    labels: *dev_labels
+    image: ${QB_DEV_REDIS_IMAGE:?Developer controller required}
+    restart: "no"
+    networks: [app]
+  pptx:
+    labels: *dev_labels
+    image: ${QB_DEV_PPTX_IMAGE:?Developer controller required}
+    restart: "no"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    pids_limit: 128
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
+    volumes:
+      - pptx_ipc:/ipc
+      - "./deploy/local-fonts:/usr/local/share/fonts/qb-aptos:ro"
+  backend:
+    labels: *dev_labels
+    image: ${QB_DEV_BACKEND_IMAGE:?Developer controller required}
+    restart: "no"
+    mem_limit: 1g
+    environment:
+      DATABASE_URL: ${QB_DEV_RUNTIME_URL:?Verified developer runtime URL required}
+      SECRET_KEY: ${QB_DEV_APP_SECRET:?Developer app secret required}
+      QB_DATABASE_SECURITY_MODE: versioned
+      QB_PUBLISH_INITIAL_CONTENT: "0"
+      QB_POLL_ENABLED: "${QB_DEV_POLL:?Developer flag required}"
+    depends_on:
+      redis:
+        condition: service_started
+      pptx:
+        condition: service_started
+    volumes:
+      - pptx_ipc:/ipc:ro
+    networks: [app, verified_db]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.services.readiness_http", "--port", "8000"]
+      interval: 2s
+      timeout: 4s
+      start_period: 5s
+      retries: 12
+  frontend:
+    labels: *dev_labels
+    image: ${QB_DEV_FRONTEND_IMAGE:?Developer controller required}
+    restart: "no"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks: [app]
+    ports:
+      - "127.0.0.1:${QB_DEV_HTTP_PORT:?Developer loopback port required}:80"
+    healthcheck:
+      disable: true
+networks:
+  app:
+    labels: *dev_labels
+  verified_db:
+    external: true
+    name: ${QB_DEV_DB_NETWORK:?Verified developer DB network required}
+volumes:
+  pptx_ipc:
+    labels: *dev_labels

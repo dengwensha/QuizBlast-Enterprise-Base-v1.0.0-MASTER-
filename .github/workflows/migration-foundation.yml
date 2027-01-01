@@ -251,6 +251,29 @@ jobs:
             test "$(docker container inspect --format '{{.State.Running}}' "$cid")" = false
           done
           echo "PASS A07-08-S03: fresh V2 activation, actual restricted TCP, private versioned backend ready, zero published ports"
+      - name: Verify fresh developer Compose stack and live product smoke
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$(python -B -m local_tools.developer_stack --verify-fresh-developer-stack --smoke-poll)"
+          read -r pg backend frontend redis pptx port project < <(printf '%s\n' "$receipt" | python -c 'import json,re,sys; p=json.load(sys.stdin); c=p["containers"]; assert p["status"]=="developer-stack-ready" and p["poll_enabled"] is True and p["smoke_completed"] is True and p["resume_supported"] is False and set(c)=={"backend","frontend","redis","pptx"} and all(re.fullmatch("[0-9a-f]{64}",v) for v in [p["postgres_container_id"],*c.values()]) and len(set([p["postgres_container_id"],*c.values()]))==5 and re.fullmatch("qb-dev-[0-9a-f]{16}",p["project"]) and type(p["http_port"]) is int and 1024<=p["http_port"]<=65535; print(p["postgres_container_id"],c["backend"],c["frontend"],c["redis"],c["pptx"],p["http_port"],p["project"])')
+          for cid in "$pg" "$backend" "$frontend" "$redis" "$pptx"; do
+            test "$(docker container inspect --format '{{index .Config.Labels "com.quizblast.dev.project"}}' "$cid")" = "$project"
+            test "$(docker container inspect --format '{{.State.Running}}' "$cid")" = true
+          done
+          python -c 'from app.services.readiness_http import check_ready; import sys; assert check_ready(int(sys.argv[1]),proxy=True)' "$port"
+          curl --fail --silent --show-error "http://127.0.0.1:$port/" >/dev/null
+          docker container stop --time 10 "$backend" >/dev/null
+          python -c 'from app.services.readiness_http import check_ready; import sys; assert not check_ready(int(sys.argv[1]),proxy=True)' "$port"
+          curl --fail --silent --show-error "http://127.0.0.1:$port/" >/dev/null
+          for cid in "$frontend" "$redis" "$pptx" "$pg"; do
+            docker container stop --time 10 "$cid" >/dev/null
+          done
+          for cid in "$pg" "$backend" "$frontend" "$redis" "$pptx"; do
+            test "$(docker container inspect --format '{{.State.Running}}' "$cid")" = false
+          done
+          echo "PASS A07-08-S04: fresh developer Compose loopback proxy, runtime auth/quiz/poll/event and Redis/PPTX, stopped backend not-ready"
       - name: Provision disposable PostgreSQL and run physical tests
         shell: bash
         working-directory: backend
