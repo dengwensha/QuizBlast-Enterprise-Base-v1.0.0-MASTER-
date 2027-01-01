@@ -79,3 +79,84 @@ test('POLL-01C-02 host refuses anonymous management', async ({ page }) => {
   await expect(page.getByText('Host işlemleri için hesabınızla giriş yapmalısınız.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Yeni anket oturumu aç' })).toHaveCount(0);
 });
+
+test('POLL-A01-S01 history recovers prior closed results without changing live controls', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1365, height: 900 } });
+  const pollId = 'a'.repeat(32), liveId = 'b'.repeat(32), oldId = 'c'.repeat(32), emptyId = 'd'.repeat(32);
+  await context.addInitScript(({ pollId, liveId }) => {
+    const jwt = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+    localStorage.setItem('quizblast_user', JSON.stringify({ email: 'history@example.test', token: 'test.' + jwt + '.sig' }));
+    localStorage.setItem('qb_poll_host_history@example.test', JSON.stringify({
+      poll_id: pollId, session_id: liveId, invite: 'e'.repeat(43), status: 'open', definition_revision: 1,
+    }));
+  }, { pollId, liveId });
+  const page = await context.newPage();
+  const mutations = [];
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  let unblock, started;
+  const gate = new Promise(resolve => { unblock = resolve; });
+  const startedRequest = new Promise(resolve => { started = resolve; });
+  const makeResult = (id, status, question, votes, registered) => ({
+    session_id: id, status, question, definition_revision: 1, total_votes: votes,
+    registered_participants: registered, response_rate_percent: registered ? votes * 100 / registered : 0,
+    options: [{ index: 0, label: 'Evet', votes, percent: votes ? 100 : 0 },
+      { index: 1, label: 'Hayır', votes: 0, percent: 0 }],
+  });
+  const item = id => ({ session_id: id, status: 'closed', definition_revision: 1, created_at: '2026-12-12T12:00:00Z' });
+  await page.route('**/api/**', async route => {
+    const req = route.request(), url = new URL(req.url()), path = url.pathname;
+    const respond = (status, json) => route.fulfill({ status, json });
+    if (req.method() !== 'GET') { mutations.push(path); return respond(500, {}); }
+    if (path === '/api/release-features') return respond(200, { poll_enabled: true });
+    if (!req.headers().authorization?.startsWith('Bearer test.')) return respond(401, {});
+    if (path === '/api/polls') return respond(200, { items: [{ id: pollId, question: 'History poll?' }], has_more: false });
+    if (path === '/api/polls/' + pollId + '/sessions') {
+      return respond(200, url.searchParams.get('offset') === '20'
+        ? { items: [item(oldId)], has_more: false }
+        : { items: [item(oldId), item(emptyId)], has_more: true });
+    }
+    if (path === '/api/poll-sessions/' + liveId + '/results')
+      return respond(200, makeResult(liveId, 'open', 'Live question', 5, 5));
+    if (path === '/api/poll-sessions/' + oldId + '/results') {
+      started();
+      await gate;
+      return respond(200, makeResult(oldId, 'closed', 'Old question', 2, 2)).catch(() => {});
+    }
+    if (path === '/api/poll-sessions/' + emptyId + '/results')
+      return respond(200, makeResult(emptyId, 'closed', 'Empty closed question', 0, 0));
+    return respond(404, {});
+  });
+  try {
+    await page.goto('http://localhost:5173/?poll-host=1');
+    await expect(page.getByTestId('poll-total-votes')).toHaveText('5');
+    await page.getByRole('button', { name: 'Sonuç değerlendirme' }).click();
+    await expect(page.getByRole('heading', { name: 'Geçmiş anket sonuçları' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Anketi kapat' })).toHaveCount(0);
+    await expect(page.getByRole('img', { name: 'Ankete katılım QR kodu' })).toHaveCount(0);
+    await page.getByLabel('Değerlendirilecek anket').selectOption(pollId);
+    await page.getByTestId('poll-history-session-' + oldId).click();
+    await startedRequest;
+    await page.getByTestId('poll-history-session-' + emptyId).click();
+    await expect(page.getByTestId('poll-history-total-votes')).toHaveText('0');
+    await expect(page.getByText('Henüz kayıtlı katılımcı yok; yanıt oranı hesaplanamaz.')).toBeVisible();
+    unblock();
+    await expect(page.getByRole('heading', { name: 'Empty closed question' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Old question' })).toHaveCount(0);
+    await page.getByRole('group', { name: 'Oturum sayfaları' }).getByRole('button', { name: 'Sonraki' }).click();
+    await page.getByTestId('poll-history-session-' + oldId).click();
+    await expect(page.getByTestId('poll-history-total-votes')).toHaveText('2');
+    await page.getByRole('button', { name: 'Anket oluşturma ve yayın' }).click();
+    await expect(page.getByTestId('poll-total-votes')).toHaveText('5');
+    await expect(page.getByRole('button', { name: 'Anketi kapat' })).toBeVisible();
+    await page.evaluate(() => localStorage.removeItem('qb_poll_host_history@example.test'));
+    await page.reload();
+    await expect(page.getByText('Başlamak için bir anket oturumu açın.')).toBeVisible();
+    await page.getByRole('button', { name: 'Sonuç değerlendirme' }).click();
+    await page.getByLabel('Değerlendirilecek anket').selectOption(pollId);
+    await page.getByTestId('poll-history-session-' + oldId).click();
+    await expect(page.getByTestId('poll-history-total-votes')).toHaveText('2');
+    expect(mutations).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally { unblock(); await context.close(); }
+});

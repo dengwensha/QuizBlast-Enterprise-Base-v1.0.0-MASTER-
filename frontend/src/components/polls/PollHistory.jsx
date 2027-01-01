@@ -1,0 +1,125 @@
+import React, { useEffect, useState } from 'react';
+import { API } from '../../services/api';
+import PollResultSummary from './PollResultSummary';
+
+const PAGE_SIZE = 20;
+const SESSION_ID = /^[a-f0-9]{32}$/;
+
+// State is bound to both request and credential, so a response from the
+// previous selection cannot render even before React executes effect cleanup.
+function useScopedGet(token, path) {
+  const [state, setState] = useState(null);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (!token || !path) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    async function fetchData() {
+      try {
+        const response = await fetch(API + path, {
+          headers: { Authorization: 'Bearer ' + token },
+          cache: 'no-store', signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('request_failed');
+        const data = await response.json();
+        if (!cancelled) setState({ token, path, revision, data });
+      } catch {
+        if (!cancelled && !controller.signal.aborted)
+          setState({ token, path, revision, error: 'Sonuçlar alınamadı. Tekrar deneyin.' });
+      }
+    }
+    fetchData();
+    return () => { cancelled = true; controller.abort(); };
+  }, [token, path, revision]);
+  const current = path && state?.path === path && state.token === token && state.revision === revision ? state : null;
+  return { data: current?.data, error: current?.error, loading: Boolean(path && !current),
+    retry: () => setRevision(value => value + 1) };
+}
+
+function Pager({ offset, hasMore, onChange, label }) {
+  return <div className="qb-poll-host__actions" role="group" aria-label={label}>
+    <button type="button" disabled={offset === 0} onClick={() => onChange(offset - PAGE_SIZE)}>Önceki</button>
+    <button type="button" disabled={!hasMore} onClick={() => onChange(offset + PAGE_SIZE)}>Sonraki</button>
+  </div>;
+}
+
+function RequestStatus({ request }) {
+  if (request.loading) return <p role="status">Yükleniyor…</p>;
+  if (request.error) return <>
+    <p role="alert">{request.error}</p>
+    <button type="button" onClick={request.retry}>Tekrar dene</button>
+  </>;
+  return null;
+}
+
+function dateLabel(value) {
+  const date = new Date(value);
+  return value && !Number.isNaN(date.getTime())
+    ? new Intl.DateTimeFormat('tr-TR', { dateStyle: 'short', timeStyle: 'short' }).format(date)
+    : 'Tarih bilgisi yok';
+}
+
+export default function PollHistory({ token }) {
+  const [pollOffset, setPollOffset] = useState(0);
+  const [pollId, setPollId] = useState('');
+  const [sessionOffset, setSessionOffset] = useState(0);
+  const [sessionId, setSessionId] = useState('');
+  const polls = useScopedGet(token, '/polls?limit=' + PAGE_SIZE + '&offset=' + pollOffset);
+  const history = useScopedGet(token, SESSION_ID.test(pollId)
+    ? '/polls/' + pollId + '/sessions?limit=' + PAGE_SIZE + '&offset=' + sessionOffset : null);
+  const result = useScopedGet(token, SESSION_ID.test(sessionId) ? '/poll-sessions/' + sessionId + '/results' : null);
+
+  function selectPoll(id) {
+    setPollId(id); setSessionOffset(0); setSessionId('');
+  }
+  function changePollPage(offset) {
+    selectPoll(''); setPollOffset(offset);
+  }
+  function changeSessionPage(offset) {
+    setSessionId(''); setSessionOffset(offset);
+  }
+
+  const chosen = history.data?.items?.find(item => item.session_id === sessionId);
+  const validResult = chosen && result.data?.session_id === sessionId && result.data?.status === 'closed'
+    && result.data.definition_revision === chosen.definition_revision && Array.isArray(result.data.options);
+
+  return <section className="qb-poll-host__panel qb-poll-history" aria-label="Sonuç değerlendirme">
+    <h2>Geçmiş anket sonuçları</h2>
+    <p className="qb-poll-host__hint">Tamamlanmış oturumlar yalnızca okunur; canlı anketiniz değişmez.</p>
+    <RequestStatus request={polls} />
+    {polls.data && <>
+      <label>Değerlendirilecek anket
+        <select value={pollId} onChange={event => selectPoll(event.target.value)}>
+          <option value="">Anket seçin</option>
+          {polls.data.items.map(poll => <option key={poll.id} value={poll.id}>{poll.question}</option>)}
+        </select>
+      </label>
+      {!polls.data.items.length && <p>Henüz kayıtlı anket yok.</p>}
+      {(pollOffset > 0 || polls.data.has_more) &&
+        <Pager offset={pollOffset} hasMore={polls.data.has_more} onChange={changePollPage} label="Anket sayfaları" />}
+    </>}
+    {pollId && <>
+      <h3>Tamamlanan oturumlar</h3>
+      <RequestStatus request={history} />
+      {history.data && <>
+        {!history.data.items.length && <p>Bu anketin tamamlanmış oturumu yok.</p>}
+        <ul className="qb-poll-history__sessions">
+          {history.data.items.map(item => <li key={item.session_id}>
+            <span>Başlangıç: {dateLabel(item.created_at)} · Sürüm {item.definition_revision}</span>
+            <button type="button" disabled={item.status !== 'closed'}
+              aria-pressed={sessionId === item.session_id}
+              data-testid={'poll-history-session-' + item.session_id}
+              onClick={() => setSessionId(item.session_id)}>Sonuçları incele</button>
+          </li>)}
+        </ul>
+        {(sessionOffset > 0 || history.data.has_more) &&
+          <Pager offset={sessionOffset} hasMore={history.data.has_more} onChange={changeSessionPage} label="Oturum sayfaları" />}
+      </>}
+    </>}
+    {sessionId && <div aria-label="Geçmiş oturum değerlendirmesi" className="qb-poll-history__result">
+      <RequestStatus request={result} />
+      {validResult ? <PollResultSummary result={result.data} prefix="poll-history" />
+        : result.data && <p role="alert">Seçilen tamamlanmış oturumun sonucu doğrulanamadı.</p>}
+    </div>}
+  </section>;
+}

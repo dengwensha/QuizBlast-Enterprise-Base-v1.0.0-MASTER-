@@ -1,9 +1,10 @@
 """Scoped owner and read-only display aggregates from persisted accepted votes."""
+from datetime import timezone
 from hashlib import sha256
 from hmac import compare_digest
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import func
 
 
@@ -39,6 +40,31 @@ def create_poll_results_router(session_factory, User, PollDefinition,
                     registered_participants=registered,
                     response_rate_percent=round(total * 100 / registered, 2)
                     if registered else 0.0, options=options)
+
+    @router.get('/polls/{poll_id}/sessions')
+    def closed_sessions(poll_id: UUID, limit: int = Query(20, ge=1, le=100),
+                        offset: int = Query(0, ge=0, le=1000000),
+                        owner_id: int = Depends(owner)):
+        """Only closed execution metadata for the authenticated definition owner."""
+        with session_factory() as db:
+            exists = db.query(PollDefinition.id).filter_by(
+                id=poll_id.hex, owner_id=owner_id).first()
+            if exists is None:
+                raise HTTPException(404, detail='poll_not_found')
+            # Explicit scalar projection: never load the invite/display digests.
+            rows = db.query(PollSession.id, PollSession.status,
+                            PollSession.definition_revision, PollSession.created_at).filter(
+                PollSession.poll_id == poll_id.hex,
+                PollSession.status == 'closed').order_by(
+                PollSession.created_at.desc(), PollSession.id.desc()
+            ).offset(offset).limit(limit + 1).all()
+            items = []
+            for session_id, status, revision, created_at in rows[:limit]:
+                if created_at is not None and created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=timezone.utc)
+                items.append(dict(session_id=session_id, status=status,
+                                  definition_revision=revision, created_at=created_at))
+            return dict(items=items, has_more=len(rows) > limit)
 
     @router.get('/poll-sessions/{session_id}/results')
     def results(session_id: UUID, owner_id: int = Depends(owner)):

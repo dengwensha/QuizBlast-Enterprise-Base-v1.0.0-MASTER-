@@ -3,11 +3,13 @@ import { QRCodeCanvas } from 'qrcode.react';
 import { API, APP_URL } from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
 import PollExcelImport from './PollExcelImport';
+import PollHistory from './PollHistory';
+import PollResultSummary from './PollResultSummary';
 import './poll-host.css';
 
-async function request(path, token, method = 'GET', body) {
+async function request(path, token, method = 'GET', body, signal) {
   const response = await fetch(API + path, {
-    method,
+    method, signal,
     headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
@@ -59,28 +61,51 @@ export default function PollHost() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
-  const pollingRef = useRef(false);
+  const [loadedToken, setLoadedToken] = useState(null);
+  const [view, setView] = useState('live');
+  const pollingRef = useRef(null);
+  const scopeRef = useRef(null);
+  const ownerRef = useRef(user?.token);
+  ownerRef.current = user?.token;
   const busyRef = useRef(false);
   const key = user?.email ? 'qb_poll_host_' + user.email : null;
 
-  const refresh = useCallback(async (sessionId, silent = false) => {
-    if (!user?.token || !sessionId || pollingRef.current) return;
-    pollingRef.current = true;
+  const selectSession = useCallback(next => {
+    if (ownerRef.current !== user?.token) return;
+    pollingRef.current?.abort();
+    pollingRef.current = null;
+    scopeRef.current = next ? { id: next.session_id, token: user?.token } : null;
+    setSession(next); setResults(null);
+  }, [user?.token]);
+
+  const refresh = useCallback(async (sessionId, silent = false, force = false) => {
+    const scope = scopeRef.current;
+    if (!user?.token || !sessionId || ownerRef.current !== user.token || scope?.id !== sessionId || scope.token !== user.token) return;
+    if (pollingRef.current && !force) return;
+    pollingRef.current?.abort();
+    const controller = new AbortController();
+    pollingRef.current = controller;
+    const isCurrent = () => !controller.signal.aborted && scopeRef.current === scope
+      && ownerRef.current === user.token && pollingRef.current === controller;
     try {
-      const next = await request('/poll-sessions/' + sessionId + '/results', user.token);
+      const next = await request('/poll-sessions/' + sessionId + '/results', user.token, 'GET', undefined, controller.signal);
+      if (!isCurrent()) return;
+      if (next.session_id !== sessionId) throw new Error('request_failed');
       setResults(next);
       setSession(previous => previous?.session_id === sessionId
         ? { ...previous, status: next.status } : previous);
       if (!silent) setError('');
     } catch (reason) {
-      setError(describe(reason));
+      if (isCurrent()) setError(describe(reason));
     } finally {
-      pollingRef.current = false;
+      if (pollingRef.current === controller) pollingRef.current = null;
     }
   }, [user?.token]);
 
   useEffect(() => {
+    selectSession(null); setPolls([]); setSelectedId(''); setError(''); setView('live');
     if (!user?.token) { setLoading(false); return; }
+    setLoading(true);
     let cancelled = false;
     async function bootstrap() {
       try {
@@ -90,18 +115,18 @@ export default function PollHost() {
         setSelectedId(list.items[0]?.id || '');
         const saved = key ? JSON.parse(localStorage.getItem(key) || 'null') : null;
         if (saved?.session_id && /^[a-f0-9]{32}$/.test(saved.session_id)) {
-          setSession(saved);
+          selectSession(saved);
           await refresh(saved.session_id);
         }
       } catch (reason) {
         if (!cancelled) setError(describe(reason));
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && ownerRef.current === user.token) { setLoadedToken(user.token); setLoading(false); }
       }
     }
     bootstrap();
-    return () => { cancelled = true; };
-  }, [user?.token, key, refresh]);
+    return () => { cancelled = true; pollingRef.current?.abort(); pollingRef.current = null; scopeRef.current = null; };
+  }, [user?.token, key, refresh, selectSession]);
 
   useEffect(() => {
     if (!session?.session_id || !user?.token || session.status === 'closed') return;
@@ -114,7 +139,7 @@ export default function PollHost() {
   async function action(work) {
     if (!user?.token || busyRef.current) return;
     busyRef.current = true; setBusy(true); setError('');
-    try { await work(); } catch (reason) { setError(describe(reason)); }
+    try { await work(); } catch (reason) { if (ownerRef.current === user.token) setError(describe(reason)); }
     finally { busyRef.current = false; setBusy(false); }
   }
   async function createPoll(event) {
@@ -122,12 +147,14 @@ export default function PollHost() {
     const options = optionText.split('\n').map(x => x.trim()).filter(Boolean);
     await action(async () => {
       const poll = await request('/polls', user.token, 'POST', { question: question.trim(), options });
+      if (ownerRef.current !== user.token) return;
       setPolls(previous => [poll, ...previous]); setSelectedId(poll.id);
       setQuestion('');
     });
   }
   async function reloadPolls() {
     const listing = await request('/polls?limit=50', user.token);
+    if (ownerRef.current !== user.token) return;
     setPolls(listing.items);
     setSelectedId(listing.items[0]?.id || '');
   }
@@ -135,9 +162,10 @@ export default function PollHost() {
     if (!selectedId) return;
     await action(async () => {
       const created = await request('/polls/' + selectedId + '/sessions', user.token, 'POST');
+      if (ownerRef.current !== user.token) return;
       const saved = { ...created, poll_id: selectedId };
       if (key) localStorage.setItem(key, JSON.stringify(saved));
-      setSession(saved); setResults(null);
+      selectSession(saved);
       await refresh(created.session_id);
     });
   }
@@ -145,13 +173,14 @@ export default function PollHost() {
     if (!session?.session_id || !window.confirm('Anket kapatılsın mı? Yeni oylar kabul edilmeyecek.')) return;
     await action(async () => {
       await request('/poll-sessions/' + session.session_id + '/close', user.token, 'POST');
-      setSession(previous => ({ ...previous, status: 'closed' }));
-      await refresh(session.session_id);
+      if (ownerRef.current !== user.token || scopeRef.current?.id !== session.session_id) return;
+      setSession(previous => previous?.session_id === session.session_id ? { ...previous, status: 'closed' } : previous);
+      await refresh(session.session_id, false, true);
     });
   }
   function clearSession() {
     if (key) localStorage.removeItem(key);
-    setSession(null); setResults(null); setError('');
+    selectSession(null); setError('');
   }
   const link = session?.invite ? APP_URL + '/?poll=' + encodeURIComponent(session.invite) : '';
   const displayLink = session?.display_key ? APP_URL + '/#poll-display=' + encodeURIComponent(session.session_id) + '&key=' + encodeURIComponent(session.display_key) : '';
@@ -165,8 +194,13 @@ export default function PollHost() {
       <div><small>QuizBlast · Poll Studio</small><h1>Canlı anket yönetimi</h1></div>
       <a href="/">Ana menü</a>
     </header>
+    <nav className="qb-poll-host__views" aria-label="Poll Studio aşamaları">
+      <button type="button" aria-pressed={view === 'live'} onClick={() => setView('live')}>Anket oluşturma ve yayın</button>
+      <button type="button" aria-pressed={view === 'history'} onClick={() => setView('history')}>Sonuç değerlendirme</button>
+    </nav>
+    {view === 'history' ? <PollHistory key={user.token} token={user.token} /> : <>
     {error && <p role="alert" className="qb-poll-host__error">{error}</p>}
-    {loading ? <p role="status">Anketler yükleniyor…</p> : <div className="qb-poll-host__columns">
+    {loading || loadedToken !== user.token ? <p role="status">Anketler yükleniyor…</p> : <div className="qb-poll-host__columns">
       <section className="qb-poll-host__panel">
         <h2>Anket başlat</h2>
         <label>Hazır anket
@@ -213,24 +247,7 @@ export default function PollHost() {
               <a href={displayLink} target="_blank" rel="noreferrer">Display aç</a>
             </div>}
           </div>}
-          {results ? <>
-            <h3>{results.question}</h3>
-            <div className="qb-poll-host__metrics">
-              <div><strong data-testid="poll-total-votes">{results.total_votes}</strong><small>Geçerli oy</small></div>
-              <div><strong data-testid="poll-registered">{results.registered_participants}</strong><small>Kayıtlı katılımcı</small></div>
-              <div><strong>{results.response_rate_percent}%</strong><small>Yanıt oranı</small></div>
-            </div>
-            <p className="qb-poll-host__hint">Yanıt oranı, bu anket oturumuna kayıtlı katılımcılara göredir.</p>
-            <div className="qb-poll-host__bars">
-              {results.options.map(item => <div key={item.index}>
-                <div className="qb-poll-host__row"><span>{item.label}</span><strong>{item.votes} oy · {item.percent}%</strong></div>
-                <div className="qb-poll-host__track" role="progressbar" aria-label={item.label}
-                  aria-valuemin="0" aria-valuemax="100" aria-valuenow={item.percent}>
-                  <div style={{ width: item.percent + '%' }} />
-                </div>
-              </div>)}
-            </div>
-          </> : <p role="status">Sonuçlar alınıyor…</p>}
+          {results ? <PollResultSummary result={results} /> : <p role="status">Sonuçlar alınıyor…</p>}
           <div className="qb-poll-host__actions">
             <button type="button" onClick={() => refresh(session.session_id)} disabled={busy}>Yenile</button>
             {session.status !== 'closed'
@@ -240,5 +257,6 @@ export default function PollHost() {
         </>}
       </section>
     </div>}
+    </>}
   </div></main>;
 }

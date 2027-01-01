@@ -39,7 +39,7 @@ class PollDisabledAcceptance(unittest.TestCase):
             for method, path in [
                 ('GET', '/polls'), ('POST', '/polls'),
                 ('POST', '/polls/import/preview'), ('POST', '/polls/import/commit'),
-                ('GET', '/polls/1'), ('POST', '/polls/1/sessions'),
+                ('GET', '/polls/1'), ('POST', '/polls/1/sessions'), ('GET', '/polls/1/sessions'),
                 ('GET', '/poll-invites/test'), ('POST', '/poll-invites/test/join'),
                 ('GET', '/poll-sessions/test/me'), ('POST', '/poll-sessions/test/votes'),
                 ('POST', '/poll-sessions/test/close'), ('GET', '/poll-sessions/test/results'),

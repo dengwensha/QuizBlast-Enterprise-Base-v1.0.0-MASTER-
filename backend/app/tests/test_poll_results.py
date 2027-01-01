@@ -178,6 +178,61 @@ class PollResultsAcceptance(unittest.TestCase):
         self.assertEqual(self.req('GET', '/poll-sessions/' + uuid4().hex + '/results',
                                   token=self.tokens[self.email])[0], 404)
 
+    def test_closed_history_owner_projection_pagination_and_recovery(self):
+        owner = self.tokens[self.email]
+        status, poll = self.req('POST', '/polls',
+            {'question': 'Historical poll?', 'options': ['A', 'B']}, owner)
+        self.assertEqual(status, 201)
+        path = '/polls/' + poll['id'] + '/sessions'
+        self.assertEqual(self.req('GET', path, token=owner), (200, {'items': [], 'has_more': False}))
+        sessions = []
+        for _ in range(3):
+            status, session = self.req('POST', path, token=owner)
+            self.assertEqual(status, 201)
+            sessions.append(session)
+        voter = self.join(sessions[0])
+        self.assertEqual(self.req('POST', '/poll-sessions/' + sessions[0]['session_id'] + '/votes',
+                                  {'option_index': 1}, voter)[0], 200)
+        for session in sessions[:2]:
+            self.assertEqual(self.req('POST', '/poll-sessions/' + session['session_id'] + '/close',
+                                      token=owner)[0], 200)
+        # Third remains open, even though it is newest.
+        status, first = self.req('GET', path + '?limit=1', token=owner)
+        self.assertEqual(status, 200)
+        self.assertTrue(first['has_more'])
+        self.assertEqual(first['items'][0]['session_id'], sessions[1]['session_id'])
+        self.assertEqual(set(first['items'][0]), {'session_id', 'status', 'definition_revision', 'created_at'})
+        self.assertEqual(first['items'][0]['status'], 'closed')
+        self.assertEqual(first['items'][0]['definition_revision'], 1)
+        self.assertTrue(first['items'][0]['created_at'])
+        status, second = self.req('GET', path + '?limit=1&offset=1', token=owner)
+        self.assertEqual(status, 200)
+        self.assertFalse(second['has_more'])
+        self.assertEqual(second['items'][0]['session_id'], sessions[0]['session_id'])
+        self.assertEqual(self.req('GET', path + '?offset=2', token=owner), (200, {'items': [], 'has_more': False}))
+        status, recovered = self.results(sessions[0])
+        self.assertEqual(status, 200)
+        self.assertEqual(recovered['status'], 'closed')
+        self.assertEqual(recovered['total_votes'], 1)
+        self.assertEqual(recovered['options'][1]['votes'], 1)
+
+    def test_closed_history_scope_and_bounds(self):
+        owner = self.tokens[self.email]
+        status, poll = self.req('POST', '/polls',
+            {'question': 'Owner only?', 'options': ['Yes', 'No']}, owner)
+        self.assertEqual(status, 201)
+        path = '/polls/' + poll['id'] + '/sessions'
+        status, session = self.req('POST', path, token=owner)
+        self.assertEqual(status, 201)
+        participant = self.join(session)
+        for token in (None, participant, session['display_key'], session['invite']):
+            self.assertEqual(self.req('GET', path, token=token)[0], 401)
+        self.assertEqual(self.req('GET', path, token=self.tokens[self.foreign])[0], 404)
+        self.assertEqual(self.req('GET', '/polls/' + uuid4().hex + '/sessions', token=owner)[0], 404)
+        for query in ('?limit=0', '?limit=101', '?offset=-1', '?offset=1000001'):
+            self.assertEqual(self.req('GET', path + query, token=owner)[0], 422)
+        self.assertEqual(self.req('GET', path, token=owner), (200, {'items': [], 'has_more': False}))
+
     def test_parallel_votes_stable_aggregate_and_closed_snapshot(self):
         session = self.new_session()
         tokens = [self.join(session) for _ in range(8)]

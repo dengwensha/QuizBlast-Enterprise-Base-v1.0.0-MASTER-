@@ -93,6 +93,14 @@ def poll_lifecycle(port, poll_id, owner_token):
             "FRESH_LIVE_POLL_RESULTS")
     require(request(port, "GET", path + "/display-results", token=participant, status=404)
             ["detail"] == "poll_display_not_found", "FRESH_LIVE_POLL_SCOPE")
+    history = request(port, "GET", f"/polls/{poll_id}/sessions?limit=1", token=owner_token)
+    require(history["has_more"] is False and len(history["items"]) == 1
+            and set(history["items"][0]) == {"session_id", "status", "definition_revision", "created_at"}
+            and history["items"][0]["session_id"] == session["session_id"]
+            and history["items"][0]["status"] == "closed", "FRESH_POLL_HISTORY")
+    require(request(port, "GET", f"/polls/{poll_id}/sessions", token=participant, status=401)
+            ["detail"] == "invalid_authentication_credentials", "FRESH_POLL_HISTORY_SCOPE")
+    print("PASS QB-POLL-01-A01-S01: versioned runtime closed history and participant denial")
     print("PASS A06-S06: restricted runtime active poll; retry, conflict, close and scoped results")
 
 
