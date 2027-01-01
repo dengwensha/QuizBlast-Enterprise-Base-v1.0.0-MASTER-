@@ -4,6 +4,8 @@ This package is the first official MASTER baseline for QuizBlast Enterprise.
 
 ## Run
 
+**Legacy local startup only (existing compatible database).** A clean-empty database is not provisioned by this Compose command. Do not use it for production or a new developer database. The isolated developer setup is tracked in [A07-08 Verify-First](docs/deployment/QB-AUTH-MP06-06-A07-08-V01-developer-install.md); its new bootstrap command is not yet available. Do not imitate hosted CI environment flags or attach to an existing live database.
+
 ```powershell
 copy .env.example .env
 # optionally change SECRET_KEY in .env
