@@ -90,4 +90,34 @@ class DeveloperLifecycleTests(unittest.TestCase):
         self.assertEqual(calls,[obj.pg_id,obj.ids["redis"],obj.ids["pptx"],obj.ids["backend"],"proof",obj.ids["frontend"]])
         obj.quarantine_frontend.assert_not_called()
 
+    def test_transition_observes_exact_state_not_cli_stdout(self):
+        import json
+        obj=object.__new__(life.DeveloperLifecycle)
+        obj.ids=receipt()["services"];obj.pg_id=receipt()["pg"]
+        cid=obj.ids["frontend"]
+        for running,stdout in ((False,""),(True,cid[:12])):
+            with self.subTest(running=running):
+                obj.command=Mock(return_value=Mock(returncode=0,stdout=stdout))
+                obj.output=Mock(return_value=json.dumps([{"Id":cid,"State":{
+                    "Running":running,"Status":"running" if running else "exited","Restarting":False}}]))
+                (obj.start_id if running else obj.stop_id)(cid)
+                obj.command.assert_called_once_with(("container","start",cid) if running else
+                    ("container","stop","--time","10",cid),timeout=35 if running else 20)
+                obj.output.assert_called_once_with(("container","inspect",cid))
+
+    def test_transition_fails_closed_on_wrong_identity_or_state(self):
+        import json
+        obj=object.__new__(life.DeveloperLifecycle)
+        obj.ids=receipt()["services"];obj.pg_id=receipt()["pg"];cid=obj.ids["frontend"]
+        obj.command=Mock()
+        for row in ({"Id":obj.pg_id,"State":{"Running":False,"Status":"exited"}},
+                    {"Id":cid,"State":{"Running":True,"Status":"running"}},
+                    {"Id":cid,"State":{"Running":False,"Status":"dead"}},
+                    {"Id":cid,"State":{"Running":False,"Status":"exited","Restarting":True}}):
+            obj.output=Mock(return_value=json.dumps([row]))
+            with self.assertRaises(StageError):obj.stop_id(cid)
+        obj.command.reset_mock();obj.output.reset_mock()
+        with self.assertRaises(StageError):obj.stop_id("0"*64)
+        obj.command.assert_not_called();obj.output.assert_not_called()
+
 if __name__=="__main__":unittest.main()

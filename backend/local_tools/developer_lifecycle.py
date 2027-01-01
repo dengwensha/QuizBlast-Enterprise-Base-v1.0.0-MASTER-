@@ -172,13 +172,28 @@ class DeveloperLifecycle(stack.DeveloperStack):
         found=re.findall(r"(?m)^Database system identifier:\s*([1-9][0-9]{0,19})\s*$",raw)
         require(found==[self.system_id],"DEV_LIFECYCLE_SYSTEM")
 
+    def transition_id(self,cid,running):
+        require(type(cid) is str and ID.fullmatch(cid) is not None
+                and cid in {self.pg_id,*self.ids.values()},"DEV_LIFECYCLE_ID")
+        # The Docker CLI's presentation output is not an identity receipt.
+        # A successful exit alone is also insufficient: independently inspect
+        # the same full immutable ID and require the intended actual state.
+        args=("container","start",cid) if running else ("container","stop","--time","10",cid)
+        self.command(args,timeout=35 if running else 20)
+        observed=one(self.output(("container","inspect",cid)))
+        state=observed.get("State") or {}
+        require(observed.get("Id")==cid and state.get("Running") is running
+                and state.get("Status")==("running" if running else "exited")
+                and not state.get("Restarting"),
+                "DEV_LIFECYCLE_START_STATE" if running else "DEV_LIFECYCLE_STOP_STATE")
+        # Caller immediately verifies full labels, image, network, volume,
+        # restart and exit-policy bindings; no success on partial observations.
+
     def stop_id(self,cid):
-        require(ID.fullmatch(cid) is not None,"DEV_LIFECYCLE_ID")
-        require(self.output(("container","stop","--time","10",cid),timeout=20)==cid,"DEV_LIFECYCLE_STOP")
+        self.transition_id(cid,False)
 
     def start_id(self,cid):
-        require(ID.fullmatch(cid) is not None,"DEV_LIFECYCLE_ID")
-        require(self.output(("container","start",cid),timeout=35)==cid,"DEV_LIFECYCLE_START")
+        self.transition_id(cid,True)
 
     def stop(self):
         active=set(stack.SERVICES)
