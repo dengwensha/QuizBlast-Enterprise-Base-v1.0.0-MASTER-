@@ -1,0 +1,71 @@
+{
+  "contract_id": "QB-SBC-TEST-0003",
+  "source_revision": "0002_runtime_lock_columns",
+  "target_revision": "0003_test",
+  "predecessor_digest": "aff3fec76cc1190c973b350e0ec0befb3a77d3a6f8e5666ceb5bb020782b95c3",
+  "additions": {
+    "tables": [
+      {
+        "table_name": "qb_ci_revision_probe",
+        "relation_type": "r"
+      }
+    ],
+    "columns": [
+      {
+        "table_name": "qb_ci_revision_probe",
+        "column_name": "probe_id",
+        "ordinal_position": 1,
+        "data_type": "text",
+        "not_null": true,
+        "default_expression": null,
+        "identity_type": "",
+        "generated_type": ""
+      },
+      {
+        "table_name": "qb_ci_revision_probe",
+        "column_name": "probe_value",
+        "ordinal_position": 2,
+        "data_type": "text",
+        "not_null": true,
+        "default_expression": null,
+        "identity_type": "",
+        "generated_type": ""
+      }
+    ],
+    "constraints": [
+      {
+        "table_name": "qb_ci_revision_probe",
+        "constraint_name": "qb_ci_revision_probe_pkey",
+        "constraint_type": "p",
+        "definition": "PRIMARY KEY (probe_id)",
+        "validated": true,
+        "deferrable": false,
+        "initially_deferred": false
+      }
+    ],
+    "indexes": [
+      {
+        "table_name": "qb_ci_revision_probe",
+        "index_name": "qb_ci_revision_probe_pkey",
+        "definition": "CREATE UNIQUE INDEX qb_ci_revision_probe_pkey ON public.qb_ci_revision_probe USING btree (probe_id)",
+        "is_primary": true,
+        "is_unique": true,
+        "is_valid": true,
+        "is_ready": true
+      }
+    ]
+  },
+  "acl_delta": {
+    "relation": "public.qb_ci_revision_probe",
+    "table_verbs": [
+      "SELECT",
+      "INSERT"
+    ],
+    "column_update": [
+      "probe_value"
+    ],
+    "sequence_usage": [],
+    "delete": false,
+    "grant_option": false
+  }
+}
