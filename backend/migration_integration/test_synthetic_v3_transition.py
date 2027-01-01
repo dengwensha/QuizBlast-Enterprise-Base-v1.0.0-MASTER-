@@ -24,6 +24,26 @@ NEW_RELATIONS = {v3.TABLE, v3.TABLE + "_pkey"}
 LOCK = "SELECT pg_catalog.pg_advisory_xact_lock(62060503)"
 
 
+def guard_owner(conn, marker):
+    conn.execute(text("SET LOCAL statement_timeout = '30s'"))
+    conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+    conn.execute(text("SET LOCAL search_path = pg_catalog, public"))
+    row = conn.execute(text("""
+        SELECT current_database(), current_user, session_user,
+               current_setting('server_version_num')::integer,
+               pg_catalog.shobj_description(d.oid,'pg_database'),
+               pg_catalog.pg_get_userbyid(d.datdba),
+               pg_catalog.inet_server_addr() IS NOT NULL,
+               r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls,
+               EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+        FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.rolname=current_user
+        WHERE d.datname=current_database()
+    """)).one()
+    if (tuple(row[:3]) != (DB, OWNER, OWNER) or row[3] // 10000 != 16
+            or tuple(row[4:]) != (MARK + marker, OWNER, True, False, False)):
+        raise IsolationError("A07-07-S02 isolated target rejected")
+
+
 class SourceRevisionMismatch(RuntimeError):
     """Reject replay and any other non-V2 source before DDL."""
 
@@ -52,23 +72,7 @@ class SyntheticV3TransitionTests(unittest.TestCase):
                          [v3.REVISION, v3.PREDECESSOR, "0001_baseline"])
 
     def guard(self, conn):
-        conn.execute(text("SET LOCAL statement_timeout = '30s'"))
-        conn.execute(text("SET LOCAL lock_timeout = '5s'"))
-        conn.execute(text("SET LOCAL search_path = pg_catalog, public"))
-        row = conn.execute(text("""
-            SELECT current_database(), current_user, session_user,
-                   current_setting('server_version_num')::integer,
-                   pg_catalog.shobj_description(d.oid,'pg_database'),
-                   pg_catalog.pg_get_userbyid(d.datdba),
-                   pg_catalog.inet_server_addr() IS NOT NULL,
-                   r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls,
-                   EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
-            FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.rolname=current_user
-            WHERE d.datname=current_database()
-        """)).one()
-        if (tuple(row[:3]) != (DB, OWNER, OWNER) or row[3] // 10000 != 16
-                or tuple(row[4:]) != (MARK + self.marker, OWNER, True, False, False)):
-            raise IsolationError("A07-07-S02 isolated target rejected")
+        guard_owner(conn, self.marker)
 
     def lock(self, conn):
         self.guard(conn)

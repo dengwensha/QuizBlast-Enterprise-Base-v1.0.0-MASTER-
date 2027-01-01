@@ -349,6 +349,12 @@ jobs:
           docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U qb_test_migrator -d qb_product_fresh --single-transaction < migration_integration/product_runtime_grants.sql
           # A07-07-S02: test-only V3 transition on a separate disposable target.
           python -B -m unittest migration_integration.test_synthetic_v3_transition -v
+          # A07-07-S03: actual separate runtime login before/after atomic fixed grant delta.
+          env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
+            python -B -m migration_integration.test_synthetic_v3_acl before
+          python -B -m migration_integration.test_synthetic_v3_acl owner
+          env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
+            python -B -m migration_integration.test_synthetic_v3_acl after
           product_sql() { docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U qb_test_migrator -d qb_product_fresh -Atc "$1"; }
           product_test() {
             env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
