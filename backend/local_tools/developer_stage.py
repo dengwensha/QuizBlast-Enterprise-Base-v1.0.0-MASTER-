@@ -84,7 +84,7 @@ def source_matches(actual, expected):
     }
 
 
-def check_container(value, cid, name, image, expected_labels, mounts, running, worker=False):
+def check_container(value, cid, name, image, expected_labels, mounts, running, worker=False, network=None, stopped=False):
     require(value.get("Id")==cid and value.get("Name")=="/"+name and value.get("Image")==image,
             "DEV_CONTAINER_IDENTITY")
     cfg, host, state, net = (value.get(k) for k in ("Config","HostConfig","State","NetworkSettings"))
@@ -93,21 +93,29 @@ def check_container(value, cid, name, image, expected_labels, mounts, running, w
     require(all(actual_labels.get(k)==v for k,v in expected_labels.items()) and
             {k for k in actual_labels if k.startswith(PREFIX)} ==
             {k for k in expected_labels if k.startswith(PREFIX)}, "DEV_CONTAINER_LABELS")
-    require(state.get("Running") is running and state.get("Status")==("running" if running else "created")
+    require(state.get("Running") is running and state.get("Status")==("exited" if stopped else "running" if running else "created")
             and not state.get("Restarting") and value.get("RestartCount",0)==0, "DEV_CONTAINER_STATE")
-    require(host.get("NetworkMode")=="none" and not host.get("PortBindings")
+    require(host.get("NetworkMode") in (("none",) if network is None else network) and not host.get("PortBindings")
             and not host.get("PublishAllPorts") and not host.get("Privileged")
             and not host.get("Binds") and not host.get("CapAdd") and not host.get("VolumesFrom")
             and host.get("PidMode")!="host" and host.get("IpcMode")!="host"
             and (host.get("RestartPolicy") or {}).get("Name") in ("no",""),
             "DEV_CONTAINER_ISOLATION")
-    require(set((net.get("Networks") or {}).keys()) <= {"none"}
+    networks=net.get("Networks") or {}
+    require(set(networks) <= ({"none"} if network is None else {network[1]})
             and not any(v for v in (net.get("Ports") or {}).values()), "DEV_CONTAINER_NETWORK")
+    if network is not None and running:
+        require(set(networks)=={network[1]} and networks[network[1]].get("NetworkID")==network[0],
+                "DEV_CONTAINER_NETWORK_ID")
+    if stopped:
+        require(state.get("ExitCode")==0, "DEV_CONTAINER_STOP")
     if worker:
         require(host.get("ReadonlyRootfs") is True and set(host.get("CapDrop") or [])=={"ALL"}
                 and any(v in ("no-new-privileges","no-new-privileges:true") for v in host.get("SecurityOpt") or []),
                 "DEV_WORKER_POLICY")
     specs=host.get("Mounts")
+    if not mounts and specs is None:
+        specs=[]
     require(type(specs) is list and len(specs)==len(mounts), "DEV_MOUNT_SPECS")
     specs_by_target={m.get("Target"):m for m in specs}
     require(set(specs_by_target)==set(mounts), "DEV_MOUNT_SPECS")
@@ -120,6 +128,8 @@ def check_container(value, cid, name, image, expected_labels, mounts, running, w
         else:
             require(source_matches(spec.get("Source"),source), "DEV_MOUNT_SPEC_SOURCE")
     items = value.get("Mounts")
+    if not mounts and items is None:
+        items=[]
     require(type(items) is list and len(items)==len(mounts), "DEV_CONTAINER_MOUNTS")
     observed = {m.get("Destination"):m for m in items}
     require(set(observed)==set(mounts), "DEV_CONTAINER_MOUNTS")
