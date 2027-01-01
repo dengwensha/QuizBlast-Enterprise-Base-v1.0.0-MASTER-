@@ -194,6 +194,26 @@ jobs:
           PY
           python -m pip install --disable-pip-version-check --no-deps -r "$RUNNER_TEMP/qb-physical-requirements.txt"
           python -m pip check
+      - name: Verify read-only developer setup preflight
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          resource_ids() {
+            docker container ls --all --format '{{.ID}}' | sort
+            docker volume ls --format '{{.Name}}' | sort
+            docker network ls --format '{{.ID}}' | sort
+          }
+          before="$(resource_ids)"
+          plan="$(python -B -m local_tools.developer_preflight --plan-only)"
+          printf '%s\n' "$plan" | python -c 'import json,re,sys; p=json.load(sys.stdin); assert p["status"]=="preflight-passed" and p["operation"]=="plan-only" and re.fullmatch("qb-dev-[0-9a-f]{16}", p["project"]) and p["database_security_mode"]=="versioned" and p["frontend_binding"]=="127.0.0.1" and p["database_port_published"] is False and p["writes"] is False'
+          if rejection="$(env DOCKER_HOST=tcp://invalid.example:2375 python -B -m local_tools.developer_preflight --plan-only 2>&1)"; then
+            echo "FAIL: remote Docker override accepted"
+            exit 1
+          fi
+          test "$rejection" = DEV_ENV_OVERRIDE
+          test "$(resource_ids)" = "$before"
+          echo "PASS A07-08-S01: actual local hosted Docker read-only plan, remote override denied, resource inventory unchanged"
       - name: Provision disposable PostgreSQL and run physical tests
         shell: bash
         working-directory: backend
