@@ -608,6 +608,75 @@ jobs:
           probe_rejected --port "$proxy_port" --proxy
           curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$proxy_port/" >/dev/null
           echo "PASS A05-S04: stopped backend is not-ready even with proxy static response"
+          # A07-07-S06: distinct synthetic ASGI fixture, same real Nginx proxy.
+          v3_proxy_phase() {
+            env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
+              python -B -m migration_integration.serve_synthetic_v3_proxy_fixture "$1"
+          }
+          v3_proxy_phase privilege-probes
+          start_v3_proxy() {
+            env -u QB_TEST_PASSWORD QB_PRODUCT_RUNTIME_PASSWORD="$product_runtime_password" \
+              QB_PROXY_TEST_BACKEND_PORT="$backend_port" \
+              timeout 90s python -u -B -m migration_integration.serve_synthetic_v3_proxy_fixture serve &
+            proxy_pid=$!
+          }
+          v3_proxy_startup_rejected() {
+            start_v3_proxy
+            code=0
+            wait "$proxy_pid" || code=$?
+            proxy_pid=""
+            test "$code" -ne 0
+            test "$code" -ne 124
+            probe_rejected --port "$backend_port"
+            probe_rejected --port "$proxy_port" --proxy
+          }
+          v3_proxy_ready() {
+            start_v3_proxy
+            ready=0
+            for attempt in $(seq 1 20); do
+              kill -0 "$proxy_pid"
+              if probe --port "$backend_port" && probe --port "$proxy_port" --proxy; then
+                ready=1
+                break
+              fi
+              sleep 1
+            done
+            test "$ready" = 1
+          }
+          stop_v3_proxy() {
+            kill "$proxy_pid"
+            wait "$proxy_pid" || true
+            proxy_pid=""
+            probe_rejected --port "$backend_port"
+            probe_rejected --port "$proxy_port" --proxy
+          }
+          python -B -m migration_integration.test_synthetic_v3_guard fault version
+          v3_proxy_startup_rejected
+          python -B -m migration_integration.test_synthetic_v3_guard restore version
+          echo "PASS A07-07-S06: wrong revision cannot start synthetic V3 or become proxy-ready"
+          test "$(docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d qb_schema_package_test -Atc "SELECT pg_catalog.shobj_description(d.oid,'pg_database')='qb-schema-package-test:$QB_TEST_MARKER' AND pg_catalog.pg_get_userbyid(d.datdba)='qb_test_migrator' FROM pg_catalog.pg_database d WHERE d.datname=current_database()")" = t
+          docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d qb_schema_package_test -c "ALTER ROLE qb_test_product_runtime CREATEDB" >/dev/null
+          v3_proxy_phase role-rejection
+          v3_proxy_startup_rejected
+          docker exec "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -d qb_schema_package_test -c "ALTER ROLE qb_test_product_runtime NOCREATEDB" >/dev/null
+          v3_guard_test valid
+          echo "PASS A07-07-S06: invalid actual role cannot start synthetic V3"
+          for v3_proxy_fault in key metadata; do
+            v3_proxy_ready
+            echo "PASS A07-07-S06: exact V3 actual Uvicorn + Nginx strict readiness"
+            python -B -m migration_integration.test_synthetic_v3_guard fault "$v3_proxy_fault"
+            env -u QB_TEST_PASSWORD python -B -m migration_integration.serve_synthetic_v3_proxy_fixture assert-not-ready "$backend_port" "$proxy_port"
+            probe_rejected --port "$backend_port"
+            probe_rejected --port "$proxy_port" --proxy
+            python -B -m migration_integration.test_synthetic_v3_guard restore "$v3_proxy_fault"
+            env -u QB_TEST_PASSWORD python -B -m migration_integration.serve_synthetic_v3_proxy_fixture assert-not-ready "$backend_port" "$proxy_port"
+            stop_v3_proxy
+          done
+          v3_proxy_ready
+          echo "PASS A07-07-S06: full restart after restored exact V3 recovers direct/proxy readiness"
+          stop_v3_proxy
+          curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$proxy_port/" >/dev/null
+          v3_guard_test valid
           docker rm -fv "$proxy_name" >/dev/null
           proxy_name=""
           rm -f "$proxy_conf"
@@ -663,6 +732,8 @@ jobs:
           test "$((end_ns-begin_ns))" -le 60000000000
           test "$(docker inspect -f '{{.RestartCount}}' "$render_name")" = 0
           docker exec "$render_name" python -m app.services.readiness_http --port 8000
+          docker exec "$render_name" python -c 'import os,pathlib; p=pathlib.Path("/app"); assert (p/"app/services/runtime_schema_guard.py").is_file() and not any((p/x).exists() for x in ("migration_integration","migrations","ci_tools","app/migration_integration")) and not list((p/"app").rglob("0003_test.py")); assert not {"MIGRATION_DB_URL","SCHEMA_VALIDATION_DB_URL","QB_TEST_PASSWORD","QB_LOCAL_MIGRATOR_PASSWORD","QB_OPERATOR_DATABASE_URL","QB_PRODUCT_RUNTIME_PASSWORD"}.intersection(os.environ)'
+          echo "PASS A07-07-S06: actual Render runtime excludes synthetic/migration tooling and owner credentials"
           # No backend port published; verify the real launcher readiness order.
           test -z "$(docker port "$render_name" 8000/tcp 2>/dev/null || true)"
           docker logs "$render_name" 2>&1 | python -c 'import sys; s=sys.stdin.read(); assert s.count("Render secure backend readiness PASS")==1 and s.count("Render secure proxy readiness PASS")==1 and s.index("Render secure backend readiness PASS")<s.index("Render secure proxy readiness PASS")'
@@ -735,6 +806,8 @@ jobs:
           test "$(docker inspect -f '{{.RestartCount}}' "$compose_frontend")" = 0
           test -z "$(docker port "$compose_backend" 8000/tcp 2>/dev/null || true)"
           ci_compose exec -T backend python -m app.services.readiness_http --port 8000
+          ci_compose exec -T backend python -c 'import os,pathlib; p=pathlib.Path("/app"); assert (p/"app/services/runtime_schema_guard.py").is_file() and not any((p/x).exists() for x in ("migration_integration","migrations","ci_tools","app/migration_integration")) and not list((p/"app").rglob("0003_test.py")); assert not {"MIGRATION_DB_URL","SCHEMA_VALIDATION_DB_URL","QB_TEST_PASSWORD","QB_LOCAL_MIGRATOR_PASSWORD","QB_OPERATOR_DATABASE_URL","QB_PRODUCT_RUNTIME_PASSWORD"}.intersection(os.environ)'
+          echo "PASS A07-07-S06: actual Compose runtime excludes synthetic/migration tooling and owner credentials"
           echo "PASS A06-S01: real Compose backend healthy before frontend; proxy ready in $(((end_ns-begin_ns)/1000000)) ms; zero restarts"
           ci_compose down --remove-orphans
           test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$compose_project")"
