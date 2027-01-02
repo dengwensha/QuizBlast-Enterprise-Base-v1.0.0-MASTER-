@@ -90,6 +90,42 @@ function sessionLabel(session) {
   return dateLabel(session.created_at) + ' · ' + session.session_id.slice(-8);
 }
 
+function ComparisonBar({ series, value }) {
+  const label = series === 'a' ? 'Referans A' : 'Seçili B';
+  // The aggregate validator excludes inconsistent numerators; clamp only
+  // possible floating-point boundary noise before drawing the 0–100 scale.
+  const bounded = value === null ? null : Math.min(100, Math.max(0, value));
+  return <div className="qb-poll-history__chart-line" role="group" aria-label={label}>
+    <span className="qb-poll-history__chart-series">{label}</span>
+    {bounded === null
+      ? <div className="qb-poll-history__chart-track qb-poll-history__chart-track--missing" aria-hidden="true" />
+      : <div className="qb-poll-history__chart-track" role="meter" aria-label={label}
+        aria-valuemin={0} aria-valuemax={100} aria-valuenow={bounded} aria-valuetext={percentLabel(bounded)}>
+        <div className={'qb-poll-history__chart-fill qb-poll-history__chart-fill--' + series}
+          style={{ width: bounded + '%' }} />
+      </div>}
+    <strong>{percentLabel(bounded)}</strong>
+  </div>;
+}
+function ComparisonPair({ label, groupLabel, a, b }) {
+  return <div className="qb-poll-history__chart-pair" role="group" aria-label={groupLabel}>
+    <h5>{label}</h5>
+    <ComparisonBar series="a" value={a} />
+    <ComparisonBar series="b" value={b} />
+  </div>;
+}
+function ComparisonChart({ a, b, responseA, responseB }) {
+  return <section className="qb-poll-history__chart" aria-label="Karşılaştırma grafikleri">
+    <h4>Karşılaştırma grafikleri</h4>
+    <div className="qb-poll-history__chart-scale" aria-hidden="true"><span>%0</span><span>%50</span><span>%100</span></div>
+    <ComparisonPair label="Yanıt oranı" groupLabel="Yanıt oranı" a={responseA} b={responseB} />
+    <h4>Seçenek dağılımı</h4>
+    {a.options.map((option, index) => <ComparisonPair key={option.index} label={option.label}
+      groupLabel={'Seçenek: ' + option.label} a={rate(option.votes, a.total_votes)}
+      b={rate(b.options[index].votes, b.total_votes)} />)}
+  </section>;
+}
+
 function SessionComparison({ baseline, current, onClear }) {
   const a = baseline.result;
   const b = current?.result;
@@ -106,6 +142,7 @@ function SessionComparison({ baseline, current, onClear }) {
       : <>
         <p>Seçili B: {sessionLabel(current.session)} · Sürüm {b.definition_revision}</p>
         <p className="qb-poll-host__hint">Fark = B − A. yp: yüzde puan. Seçenek yüzdeleri geçerli oylar üzerinden, yanıt oranı kayıtlı katılımcılar üzerinden hesaplanır. Payda sıfırsa oran gösterilmez.</p>
+        <ComparisonChart a={a} b={b} responseA={responseA} responseB={responseB} />
         <div className="qb-poll-history__table-wrap">
           <table>
             <caption>İki tamamlanmış oturumun sonuçları</caption>

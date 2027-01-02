@@ -382,7 +382,7 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
   });
   const pollId = 'a'.repeat(32), otherPollId = 'b'.repeat(32);
   const aId = 'c'.repeat(32), bId = 'd'.repeat(32), zeroId = 'e'.repeat(32), mismatchId = 'f'.repeat(32);
-  const sameRevisionMismatchId = '1'.repeat(32);
+  const sameRevisionMismatchId = '1'.repeat(32), zeroChoiceId = '2'.repeat(32);
   const item = (id, revision = 1) => ({ session_id: id, status: 'closed', definition_revision: revision, created_at: '2026-12-12T12:00:00Z' });
   const result = (id, registered, first, second, revision = 1, labels = ['CAD', 'CAM']) => ({
     ...item(id, revision), question: 'Topic?', registered_participants: registered, total_votes: first + second,
@@ -395,6 +395,7 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
     [aId]: result(aId, 8, 3, 1),
     [bId]: result(bId, 10, 2, 6),
     [zeroId]: result(zeroId, 0, 0, 0),
+    [zeroChoiceId]: result(zeroChoiceId, 8, 4, 0),
     [mismatchId]: result(mismatchId, 8, 4, 4, 2),
     [sameRevisionMismatchId]: result(sameRevisionMismatchId, 8, 4, 4, 1, ['CAD', 'Other']),
   };
@@ -410,7 +411,7 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
       { id: pollId, question: 'Topic?' }, { id: otherPollId, question: 'Other poll?' },
     ], has_more: false });
     if (path === '/api/polls/' + pollId + '/sessions') return reply(200, url.searchParams.get('offset') === '20'
-      ? { items: [item(bId), item(zeroId), item(mismatchId, 2), item(sameRevisionMismatchId)], has_more: false }
+      ? { items: [item(bId), item(zeroChoiceId), item(zeroId), item(mismatchId, 2), item(sameRevisionMismatchId)], has_more: false }
       : { items: [item(aId)], has_more: true });
     if (path === '/api/polls/' + otherPollId + '/sessions') return reply(200, { items: [], has_more: false });
     const id = path.split('/')[3];
@@ -435,12 +436,32 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
   await expect(cells('Yanıt oranı')).toHaveText(['%50', '%80', '+30 yp']);
   await expect(cells('CAD')).toHaveText(['3 oy · %75', '2 oy · %25', '−50 yp']);
   await expect(cells('CAM')).toHaveText(['1 oy · %25', '6 oy · %75', '+50 yp']);
+  const chart = comparison.getByRole('region', { name: 'Karşılaştırma grafikleri' });
+  const pair = label => chart.getByRole('group', { name: label, exact: true });
+  const meter = (label, series) => pair(label).getByRole('meter', { name: series, exact: true });
+  for (const [label, a, b] of [['Yanıt oranı', 50, 80], ['Seçenek: CAD', 75, 25], ['Seçenek: CAM', 25, 75]]) {
+    for (const [series, value] of [['Referans A', a], ['Seçili B', b]]) {
+      const bar = meter(label, series);
+      await expect(bar).toHaveAttribute('aria-valuenow', String(value));
+      await expect(bar).toHaveAttribute('aria-valuemin', '0');
+      await expect(bar).toHaveAttribute('aria-valuemax', '100');
+      expect(await bar.locator('div').evaluate(el => el.style.width)).toBe(value + '%');
+    }
+  }
+  await page.getByTestId('poll-history-session-' + zeroChoiceId).click();
+  await expect(meter('Seçenek: CAD', 'Seçili B')).toHaveAttribute('aria-valuenow', '100');
+  await expect(meter('Seçenek: CAM', 'Seçili B')).toHaveAttribute('aria-valuenow', '0');
+  expect(await meter('Seçenek: CAM', 'Seçili B').locator('div').evaluate(el => el.style.width)).toBe('0%');
   await page.getByTestId('poll-history-session-' + zeroId).click();
   await expect(cells('Yanıt oranı')).toHaveText(['%50', '—', '—']);
   await expect(cells('CAD')).toHaveText(['3 oy · %75', '0 oy · —', '—']);
+  await expect(meter('Yanıt oranı', 'Seçili B')).toHaveCount(0);
+  await expect(meter('Seçenek: CAD', 'Seçili B')).toHaveCount(0);
+  await expect(pair('Seçenek: CAD').getByRole('group', { name: 'Seçili B', exact: true })).toContainText('—');
   await page.getByTestId('poll-history-session-' + mismatchId).click();
   await expect(comparison.getByRole('alert')).toContainText('karşılaştırma yapılmadı');
   await expect(table).toHaveCount(0);
+  await expect(chart).toHaveCount(0);
   await page.getByTestId('poll-history-session-' + sameRevisionMismatchId).click();
   await expect(page.getByRole('progressbar', { name: 'Other', exact: true })).toBeVisible();
   await expect(comparison.getByRole('alert')).toContainText('karşılaştırma yapılmadı');
