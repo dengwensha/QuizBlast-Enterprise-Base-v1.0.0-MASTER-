@@ -31,14 +31,16 @@ const describe = error => ({
 }[error?.message] || 'İşlem başarısız oldu. Bağlantınızı kontrol edip tekrar deneyin.');
 
 // Advisory client checks; PollCreate remains the authoritative validator.
-function validateDraft(question, optionText) {
+function validateDraft(question, optionRows) {
   const normalizedQuestion = question.trim();
-  const options = optionText.split('\n').map(value => value.trim()).filter(Boolean);
+  const options = optionRows.map(value => value.trim());
   let error = '';
   if (!normalizedQuestion || Array.from(normalizedQuestion).length > 500)
     error = 'Soru 1–500 karakter olmalıdır.';
   else if (options.length < 2 || options.length > 6)
     error = '2–6 seçenek girin.';
+  else if (options.some(value => !value))
+    error = 'Her seçenek alanı doldurulmalıdır.';
   else if (options.some(value => Array.from(value).length > 160))
     error = 'Her seçenek en fazla 160 karakter olmalıdır.';
   else if (new Set(options.map(value => value.toLowerCase())).size !== options.length)
@@ -87,7 +89,7 @@ export default function PollHost() {
   const [libraryError, setLibraryError] = useState('');
   const listRequestRef = useRef(null);
   const [question, setQuestion] = useState('');
-  const [optionText, setOptionText] = useState('Evet\nHayır');
+  const [optionRows, setOptionRows] = useState(['Evet', 'Hayır']);
   const [draftDirty, setDraftDirty] = useState(false);
   const [draftNotice, setDraftNotice] = useState('');
   const [session, setSession] = useState(null);
@@ -166,7 +168,7 @@ export default function PollHost() {
   useEffect(() => {
     selectSession(null); setPolls([]); setSelectedId(''); setError(''); setView('live');
     setPollPage({ offset: 0, hasMore: false, query: '' }); setSearchText(''); setLibraryLoading(false); setLibraryError('');
-    setQuestion(''); setOptionText('Evet\nHayır'); setDraftDirty(false); setDraftNotice('');
+    setQuestion(''); setOptionRows(['Evet', 'Hayır']); setDraftDirty(false); setDraftNotice('');
     if (!user?.token) { setLoading(false); return; }
     setLoading(true);
     let cancelled = false;
@@ -211,23 +213,47 @@ export default function PollHost() {
   function copySelectedPoll() {
     if (busyRef.current || listRequestRef.current || ownerRef.current !== user?.token || !selectedPoll) return;
     const { question: sourceQuestion, options } = selectedPoll;
-    // The current editor is line-based. Do not silently split a source option or
-    // lose a line break from a source question when copying a valid imported poll.
+    // Structured rows preserve embedded line breaks instead of treating them as separators.
     if (typeof sourceQuestion !== 'string' || !Array.isArray(options)
-      || options.some(option => typeof option !== 'string' || /[\r\n]/.test(option))
-      || /[\r\n]/.test(sourceQuestion)) {
-      setDraftNotice('Satır sonu içeren veya geçersiz kaynak anket bu taslak editörüne aktarılamıyor.');
+      || options.length < 2 || options.length > 6 || options.some(option => typeof option !== 'string')) {
+      setDraftNotice('Geçersiz kaynak anket taslak editörüne aktarılamıyor.');
       return;
     }
     if (draftDirty && !window.confirm('Kaydedilmemiş taslak değiştirilsin mi?')) return;
     setQuestion(sourceQuestion);
-    setOptionText(options.join('\n'));
+    setOptionRows([...options]);
     setDraftDirty(true);
     setDraftNotice('Anket yeni taslağa aktarıldı. Orijinal anket ve sonuçları değişmez.');
   }
+  function changeOption(index, value) {
+    if (busyRef.current) return;
+    setOptionRows(rows => rows.map((row, i) => i === index ? value : row));
+    setDraftDirty(true);
+  }
+  function addOption() {
+    if (busyRef.current || optionRows.length >= 6) return;
+    setOptionRows(rows => rows.length < 6 ? [...rows, ''] : rows);
+    setDraftDirty(true);
+  }
+  function removeOption(index) {
+    if (busyRef.current || optionRows.length <= 2) return;
+    setOptionRows(rows => rows.length > 2 ? rows.filter((_, i) => i !== index) : rows);
+    setDraftDirty(true);
+  }
+  function moveOption(index, delta) {
+    if (busyRef.current || index + delta < 0 || index + delta >= optionRows.length) return;
+    setOptionRows(rows => {
+      const target = index + delta;
+      if (index >= rows.length || target < 0 || target >= rows.length) return rows;
+      const next = [...rows];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+    setDraftDirty(true);
+  }
   async function createPoll(event) {
     event.preventDefault();
-    const draft = validateDraft(question, optionText);
+    const draft = validateDraft(question, optionRows);
     if (draft.error || listRequestRef.current) return;
     await action(async () => {
       const poll = await request('/polls', user.token, 'POST', { question: draft.question, options: draft.options });
@@ -283,7 +309,7 @@ export default function PollHost() {
     if (key) localStorage.removeItem(key);
     selectSession(null); setError('');
   }
-  const draft = validateDraft(question, optionText);
+  const draft = validateDraft(question, optionRows);
   const selectedPoll = polls.find(poll => poll.id === selectedId);
   const link = session?.invite ? APP_URL + '/?poll=' + encodeURIComponent(session.invite) : '';
   const displayLink = session?.display_key ? APP_URL + '/#poll-display=' + encodeURIComponent(session.session_id) + '&key=' + encodeURIComponent(session.display_key) : '';
@@ -350,13 +376,27 @@ export default function PollHost() {
         <form onSubmit={createPoll}>
           <h3>Yeni anket oluştur</h3>
           <label>Soru
-            <input value={question} maxLength={500} disabled={busy}
+            <textarea rows={2} value={question} maxLength={500} disabled={busy}
               onChange={e => { setQuestion(e.target.value); setDraftDirty(true); }} required />
           </label>
-          <label>Seçenekler (her satıra bir seçenek, 2–6)
-            <textarea rows={5} value={optionText} disabled={busy}
-              onChange={e => { setOptionText(e.target.value); setDraftDirty(true); }} required />
-          </label>
+          <fieldset className="qb-poll-host__options">
+            <legend>Seçenekler (2–6)</legend>
+            {optionRows.map((value, index) => <div className="qb-poll-host__option-row" key={index}>
+              <label>Seçenek {index + 1}
+                <textarea rows={2} value={value} disabled={busy}
+                  onChange={event => changeOption(index, event.target.value)} required />
+              </label>
+              <div className="qb-poll-host__actions">
+                <button type="button" aria-label={'Seçenek ' + (index + 1) + ' yukarı taşı'}
+                  disabled={busy || index === 0} onClick={() => moveOption(index, -1)}>Yukarı</button>
+                <button type="button" aria-label={'Seçenek ' + (index + 1) + ' aşağı taşı'}
+                  disabled={busy || index === optionRows.length - 1} onClick={() => moveOption(index, 1)}>Aşağı</button>
+                <button type="button" aria-label={'Seçenek ' + (index + 1) + ' sil'}
+                  disabled={busy || optionRows.length <= 2} onClick={() => removeOption(index)}>Sil</button>
+              </div>
+            </div>)}
+            <button type="button" disabled={busy || optionRows.length >= 6} onClick={addOption}>Seçenek ekle</button>
+          </fieldset>
           <p className="qb-poll-host__hint" aria-live="polite">
             {draft.options.length} seçenek · Her seçenek en fazla 160 karakter
           </p>

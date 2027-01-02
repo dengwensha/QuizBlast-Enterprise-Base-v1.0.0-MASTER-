@@ -53,3 +53,12 @@
 /* POLL-A01-S04: explicit owner library search, independent of authoring form */
 .qb-poll-host__panel .qb-poll-host__search{border:0;margin:0 0 16px;padding:0}
 .qb-poll-host__search .qb-poll-host__actions button{padding:9px 12px;font-size:13px}
+
+/* POLL-A01-S06: semantic choice editor, keyboard-accessible actions and multiline previews */
+.qb-poll-host__options{min-width:0;border:0;padding:0;margin:0 0 12px}
+.qb-poll-host__options legend{font-weight:650;margin-bottom:8px;padding:0}
+.qb-poll-host__option-row{padding:10px;margin-bottom:8px;border:1px solid var(--qb-card-outline,#d2e5fb);border-radius:12px}
+.qb-poll-host__option-row label{margin-bottom:7px}
+.qb-poll-host__option-row .qb-poll-host__actions{gap:6px}
+.qb-poll-host__option-row button{background:var(--qb-primary-50,#eff6ff);color:var(--qb-primary-700,#1e40af);border:1px solid var(--qb-primary-200,#bfdbfe);padding:8px 10px;font-size:13px}
+.qb-poll-host__preview p,.qb-poll-host__preview li{white-space:pre-wrap}

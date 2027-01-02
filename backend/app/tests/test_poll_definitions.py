@@ -127,14 +127,19 @@ class PollDefinitionsAcceptance(unittest.TestCase):
         self.assertEqual(self.request()[1]['items'], [])
 
     def test_six_options_and_stable_read_after_separate_database_session(self):
-        options = ['One', 'Two', 'Three', 'Four', 'Five', 'Six']
+        options = ['One', 'Two', 'Three', 'Four', 'Five', 'Six\nMore']
+        question = 'Pick one\nnow'
         status, poll = self.request('POST', data={
-            'question': 'Pick one', 'options': options,
+            'question': question, 'options': options,
         })
         self.assertEqual(status, 201)
         with main.db_session() as db:
-            self.assertEqual(db.get(main.PollDefinition, poll['id']).options, options)
-        self.assertEqual(self.request(path='/polls/' + poll['id'])[1]['options'], options)
+            row = db.get(main.PollDefinition, poll['id'])
+            self.assertEqual(row.options, options)
+            self.assertEqual(row.question, question)
+        fetched = self.request(path='/polls/' + poll['id'])[1]
+        self.assertEqual(fetched['options'], options)
+        self.assertEqual(fetched['question'], question)
 
     def test_unknown_id_and_pagination(self):
         self.assertEqual(self.request(path='/polls/' + uuid4().hex)[0], 404)
