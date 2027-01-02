@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { API } from '../../services/api';
 import PollResultSummary from './PollResultSummary';
 
@@ -167,6 +167,55 @@ function SessionComparison({ baseline, current, onClear }) {
   </section>;
 }
 
+function PollExport({ token, sessionId }) {
+  const active = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState('');
+  useEffect(() => () => { active.current?.abort(); active.current = null; }, []);
+  async function download(format) {
+    if (!token || !SESSION_ID.test(sessionId) || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const isCurrent = () => active.current === controller && !controller.signal.aborted;
+    setBusy(true); setError(''); setFeedback('');
+    try {
+      const response = await fetch(API + '/poll-sessions/' + sessionId + '/export?format=' + format, {
+        headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal: controller.signal,
+      });
+      const media = format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv';
+      if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim() !== media)
+        throw new Error('export_failed');
+      const blob = await response.blob();
+      if (!isCurrent()) return;
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'quizblast-poll-' + sessionId + '.' + format;
+        document.body.appendChild(link);
+        try { link.click(); } finally { link.remove(); }
+        setFeedback('İndirme başlatıldı.');
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch {
+      if (isCurrent()) setError('Rapor indirilemedi. Yeniden deneyin veya diğer biçimi seçin.');
+    } finally {
+      if (isCurrent()) { active.current = null; setBusy(false); }
+    }
+  }
+  return <section aria-label="Oturum raporu">
+    <h4>Oturum raporu</h4>
+    <div className="qb-poll-host__actions">
+      <button type="button" disabled={busy} onClick={() => download('csv')}>CSV indir</button>
+      <button type="button" disabled={busy} onClick={() => download('xlsx')}>Excel indir</button>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {feedback && <p role="status">{feedback}</p>}
+  </section>;
+}
+
 export default function PollHistory({ token }) {
   const [pollOffset, setPollOffset] = useState(0);
   const [pollId, setPollId] = useState('');
@@ -231,6 +280,7 @@ export default function PollHistory({ token }) {
       <RequestStatus request={result} />
       {validResult ? <>
         <PollResultSummary result={result.data} prefix="poll-history" />
+        {comparableAggregate(result.data) && <PollExport key={sessionId} token={token} sessionId={sessionId} />}
         {comparableAggregate(result.data) && reference?.result.session_id !== sessionId &&
           <button type="button" onClick={() => setBaseline({ pollId, ...current })}>Referans A olarak seç</button>}
       </> : result.data && <p role="alert">Seçilen tamamlanmış oturumun sonucu doğrulanamadı.</p>}

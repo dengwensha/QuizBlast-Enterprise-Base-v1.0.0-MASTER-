@@ -1,4 +1,6 @@
 """POLL-01C-01: trusted, scoped vote counts and owner-only results."""
+import csv
+import io
 import json
 import socket
 import threading
@@ -11,6 +13,7 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 import uvicorn
+from openpyxl import load_workbook
 import app.main as main
 
 
@@ -232,6 +235,85 @@ class PollResultsAcceptance(unittest.TestCase):
         for query in ('?limit=0', '?limit=101', '?offset=-1', '?offset=1000001'):
             self.assertEqual(self.req('GET', path + query, token=owner)[0], 422)
         self.assertEqual(self.req('GET', path, token=owner), (200, {'items': [], 'has_more': False}))
+
+    def test_closed_session_csv_xlsx_exports_are_owner_scoped_and_formula_safe(self):
+        owner = self.tokens[self.email]
+        question = '=1+1\nTest question'
+        options = ['=SUM(1,2)', '+option']
+        status, poll = self.req('POST', '/polls', {'question': question, 'options': options}, owner)
+        self.assertEqual(status, 201)
+        status, session = self.req('POST', '/polls/' + poll['id'] + '/sessions', token=owner)
+        self.assertEqual(status, 201)
+        stem = '/poll-sessions/' + session['session_id']
+        self.assertEqual(self.req('GET', stem + '/export', token=owner)[0], 409)
+        voter = self.join(session)
+        self.join(session)  # abstaining participant
+        self.assertEqual(self.req('POST', stem + '/votes', {'option_index': 0}, voter)[0], 200)
+        self.assertEqual(self.req('POST', stem + '/close', token=owner)[0], 200)
+        for fmt in ('csv', 'xlsx'):
+            path = stem + '/export?format=' + fmt
+            for token in (None, voter, session['display_key'], session['invite']):
+                self.assertEqual(self.req('GET', path, token=token)[0], 401)
+            self.assertEqual(self.req('GET', path, token=self.tokens[self.foreign])[0], 404)
+        self.assertEqual(self.req('GET', stem + '/export?format=pdf', token=owner)[0], 422)
+
+        def download(session_id, fmt):
+            path = '/poll-sessions/' + session_id + '/export?format=' + fmt
+            request = Request(self.address + path, headers={'Authorization': 'Bearer ' + owner})
+            with urlopen(request, timeout=10) as response:
+                self.assertEqual(response.code, 200)
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                self.assertEqual(response.headers['Content-Disposition'],
+                                 f'attachment; filename="quizblast-poll-{session_id}.{fmt}"')
+                self.assertEqual(response.headers.get_content_type(), 'text/csv' if fmt == 'csv'
+                    else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                return response.read()
+
+        csv_bytes = download(session['session_id'], 'csv')
+        self.assertTrue(csv_bytes.startswith(b'\xef\xbb\xbf'))
+        parsed = list(csv.DictReader(io.StringIO(csv_bytes.decode('utf-8-sig'), newline='')))
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(set(parsed[0]), {
+            'session_id', 'status', 'definition_revision', 'started_at_utc', 'question',
+            'registered_participants', 'total_votes', 'response_rate_percent',
+            'option_index', 'option_label', 'option_votes', 'option_share_percent',
+        })
+        self.assertEqual(parsed[0]['question'], "'" + question)
+        self.assertEqual([row['option_label'] for row in parsed], ["'" + option for option in options])
+        self.assertEqual([int(row['option_votes']) for row in parsed], [1, 0])
+        self.assertEqual([float(row['option_share_percent']) for row in parsed], [100, 0])
+        self.assertEqual(float(parsed[0]['response_rate_percent']), 50)
+        self.assertEqual(parsed[0]['registered_participants'], '2')
+        self.assertEqual(parsed[0]['status'], 'closed')
+        self.assertNotIn(session['invite'].encode(), csv_bytes)
+        self.assertNotIn(voter.encode(), csv_bytes)
+
+        xlsx = load_workbook(io.BytesIO(download(session['session_id'], 'xlsx')), data_only=False)
+        sheet = xlsx.active
+        self.assertEqual(sheet.max_row, 3)
+        self.assertEqual(sheet.max_column, 12)
+        self.assertEqual(sheet['E2'].value, question)
+        self.assertEqual(sheet['E2'].data_type, 's')
+        for index, option in enumerate(options, 2):
+            self.assertEqual(sheet[f'J{index}'].value, option)
+            self.assertEqual(sheet[f'J{index}'].data_type, 's')
+        self.assertEqual(sheet['F2'].value, 2)
+        self.assertEqual(sheet['G2'].value, 1)
+        self.assertEqual(sheet['H2'].value, 50)
+        self.assertEqual([sheet['L2'].value, sheet['L3'].value], [100, 0])
+        self.assertFalse(any(cell.data_type == 'f' for row in sheet.iter_rows() for cell in row))
+        xlsx.close()
+
+        status, empty = self.req('POST', '/polls/' + poll['id'] + '/sessions', token=owner)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.req('POST', '/poll-sessions/' + empty['session_id'] + '/close', token=owner)[0], 200)
+        blank = list(csv.DictReader(io.StringIO(download(empty['session_id'], 'csv').decode('utf-8-sig'))))
+        self.assertEqual(blank[0]['response_rate_percent'], '')
+        self.assertEqual(blank[0]['option_share_percent'], '')
+        empty_book = load_workbook(io.BytesIO(download(empty['session_id'], 'xlsx')))
+        self.assertIsNone(empty_book.active['H2'].value)
+        self.assertIsNone(empty_book.active['L2'].value)
+        empty_book.close()
 
     def test_parallel_votes_stable_aggregate_and_closed_snapshot(self):
         session = self.new_session()

@@ -2,10 +2,15 @@
 from datetime import timezone
 from hashlib import sha256
 from hmac import compare_digest
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import func
+from app.services.poll_export import (
+    CSV_MEDIA, XLSX_MEDIA, PollExportError, report_rows, render_csv, render_xlsx,
+)
 
 
 def create_poll_results_router(session_factory, User, PollDefinition,
@@ -78,6 +83,34 @@ def create_poll_results_router(session_factory, User, PollDefinition,
             if definition is None:
                 raise HTTPException(404, detail='poll_session_not_found')
             return aggregate(db, session, definition)
+
+    @router.get('/poll-sessions/{session_id}/export')
+    def export_results(session_id: UUID, format: Literal['csv', 'xlsx'] = Query('csv'),
+                       owner_id: int = Depends(owner)):
+        with session_factory() as db:
+            session = db.query(PollSession).filter_by(
+                id=session_id.hex).with_for_update(read=True).first()
+            if session is None:
+                raise HTTPException(404, detail='poll_session_not_found')
+            definition = db.query(PollDefinition).filter_by(
+                id=session.poll_id, owner_id=owner_id).first()
+            if definition is None:
+                raise HTTPException(404, detail='poll_session_not_found')
+            if session.status != 'closed':
+                raise HTTPException(409, detail='poll_export_requires_closed_session')
+            result = aggregate(db, session, definition)
+            created_at = session.created_at
+        try:
+            rows = report_rows(result, created_at)
+            body = render_xlsx(rows) if format == 'xlsx' else render_csv(rows)
+        except PollExportError as error:
+            raise HTTPException(422, detail=str(error)) from error
+        return Response(content=body, media_type=XLSX_MEDIA if format == 'xlsx' else CSV_MEDIA,
+                        headers={
+                            'Content-Disposition': f'attachment; filename="quizblast-poll-{session_id.hex}.{format}"',
+                            'Cache-Control': 'no-store',
+                            'X-Content-Type-Options': 'nosniff',
+                        })
 
     @router.get('/poll-sessions/{session_id}/display-results')
     def display_results(session_id: UUID, authorization: str | None = Header(default=None)):

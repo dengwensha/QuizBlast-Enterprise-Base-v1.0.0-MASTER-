@@ -399,7 +399,8 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
     [mismatchId]: result(mismatchId, 8, 4, 4, 2),
     [sameRevisionMismatchId]: result(sameRevisionMismatchId, 8, 4, 4, 1, ['CAD', 'Other']),
   };
-  const mutations = [], errors = [];
+  const mutations = [], errors = [], exports = [];
+  let failExport = true;
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/**', async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname;
@@ -416,6 +417,13 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
     if (path === '/api/polls/' + otherPollId + '/sessions') return reply(200, { items: [], has_more: false });
     const id = path.split('/')[3];
     if (path === '/api/poll-sessions/' + id + '/results' && fixtures[id]) return reply(200, fixtures[id]);
+    if (path === '/api/poll-sessions/' + id + '/export' && fixtures[id]) {
+      const format = url.searchParams.get('format');
+      exports.push({ id, format });
+      if (failExport) { failExport = false; return reply(503, {}); }
+      return route.fulfill({ status: 200, body: 'synthetic report bytes', contentType: format === 'xlsx'
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8' });
+    }
     return reply(404, {});
   });
   await page.goto('http://localhost:5173/?poll-host=1');
@@ -448,6 +456,16 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
       expect(await bar.locator('div').evaluate(el => el.style.width)).toBe(value + '%');
     }
   }
+  const report = page.getByRole('region', { name: 'Oturum raporu' });
+  await report.getByRole('button', { name: 'CSV indir' }).click();
+  await expect(report.getByRole('alert')).toContainText('Rapor indirilemedi');
+  for (const [format, button] of [['csv', 'CSV indir'], ['xlsx', 'Excel indir']]) {
+    const [download] = await Promise.all([page.waitForEvent('download'), report.getByRole('button', { name: button }).click()]);
+    expect(download.suggestedFilename()).toBe('quizblast-poll-' + bId + '.' + format);
+    expect(await download.failure()).toBeNull();
+    await expect(report.getByRole('status')).toHaveText('İndirme başlatıldı.');
+  }
+  expect(exports).toEqual([{ id: bId, format: 'csv' }, { id: bId, format: 'csv' }, { id: bId, format: 'xlsx' }]);
   await page.getByTestId('poll-history-session-' + zeroChoiceId).click();
   await expect(meter('Seçenek: CAD', 'Seçili B')).toHaveAttribute('aria-valuenow', '100');
   await expect(meter('Seçenek: CAM', 'Seçili B')).toHaveAttribute('aria-valuenow', '0');

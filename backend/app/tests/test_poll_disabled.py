@@ -43,7 +43,7 @@ class PollDisabledAcceptance(unittest.TestCase):
                 ('GET', '/poll-invites/test'), ('POST', '/poll-invites/test/join'),
                 ('GET', '/poll-sessions/test/me'), ('POST', '/poll-sessions/test/votes'),
                 ('POST', '/poll-sessions/test/close'), ('GET', '/poll-sessions/test/results'),
-                ('GET', '/poll-sessions/test/display-results'),
+                ('GET', '/poll-sessions/test/display-results'), ('GET', '/poll-sessions/test/export'),
             ]:
                 with self.subTest(method=method, path=path):
                     with self.assertRaises(HTTPError) as error:
