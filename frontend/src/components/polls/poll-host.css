@@ -44,3 +44,8 @@
 .qb-poll-host__preview h4{margin:0 0 8px;color:var(--qb-primary-700,#1e40af);font-size:14px}
 .qb-poll-host__preview p{margin:0 0 8px;font-weight:650}
 .qb-poll-host__preview ol{display:grid;gap:4px;margin:0;padding-inline-start:24px}
+
+/* POLL-A01-S03: bounded owner library navigation */
+.qb-poll-host__library{margin:0 0 12px}
+.qb-poll-host__library p{margin:0 0 7px;font-size:13px;color:var(--qb-text-secondary,#52647e)}
+.qb-poll-host__library button{padding:9px 12px;background:var(--qb-primary-50,#eff6ff);color:var(--qb-primary-700,#1e40af);border:1px solid var(--qb-primary-200,#bfdbfe);font-size:13px}

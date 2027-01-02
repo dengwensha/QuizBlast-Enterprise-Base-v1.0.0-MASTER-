@@ -7,6 +7,9 @@ import PollHistory from './PollHistory';
 import PollResultSummary from './PollResultSummary';
 import './poll-host.css';
 
+const POLL_PAGE_SIZE = 50;
+const MAX_POLL_OFFSET = 1000000;
+
 async function request(path, token, method = 'GET', body, signal) {
   const response = await fetch(API + path, {
     method, signal,
@@ -78,6 +81,10 @@ export default function PollHost() {
   const { user } = useAuth();
   const [polls, setPolls] = useState([]);
   const [selectedId, setSelectedId] = useState('');
+  const [pollPage, setPollPage] = useState({ offset: 0, hasMore: false });
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryError, setLibraryError] = useState('');
+  const listRequestRef = useRef(null);
   const [question, setQuestion] = useState('');
   const [optionText, setOptionText] = useState('Evet\nHayır');
   const [session, setSession] = useState(null);
@@ -126,17 +133,43 @@ export default function PollHost() {
     }
   }, [user?.token]);
 
+  const loadPollPage = useCallback(async (offset = 0, preferredId = '') => {
+    if (!user?.token || ownerRef.current !== user.token || offset < 0 || offset > MAX_POLL_OFFSET) return;
+    listRequestRef.current?.abort();
+    const controller = new AbortController();
+    listRequestRef.current = controller;
+    const isCurrent = () => !controller.signal.aborted && listRequestRef.current === controller
+      && ownerRef.current === user.token;
+    setLibraryLoading(true); setLibraryError('');
+    try {
+      const listing = await request('/polls?limit=' + POLL_PAGE_SIZE + '&offset=' + offset,
+        user.token, 'GET', undefined, controller.signal);
+      if (!isCurrent()) return;
+      setPolls(listing.items);
+      setPollPage({ offset, hasMore: listing.has_more === true });
+      setSelectedId(listing.items.some(poll => poll.id === preferredId)
+        ? preferredId : listing.items[0]?.id || '');
+    } catch (reason) {
+      if (isCurrent()) {
+        setLibraryError('Anket listesi alınamadı. Yeniden deneyin.');
+        throw reason;
+      }
+    } finally {
+      if (isCurrent()) { listRequestRef.current = null; setLibraryLoading(false); }
+    }
+  }, [user?.token]);
+
   useEffect(() => {
     selectSession(null); setPolls([]); setSelectedId(''); setError(''); setView('live');
+    setPollPage({ offset: 0, hasMore: false }); setLibraryLoading(false); setLibraryError('');
     if (!user?.token) { setLoading(false); return; }
     setLoading(true);
     let cancelled = false;
     async function bootstrap() {
       try {
-        const list = await request('/polls?limit=50', user.token);
-        if (cancelled) return;
-        setPolls(list.items);
-        setSelectedId(list.items[0]?.id || '');
+        // A library read failure must not prevent restoration of the live session.
+        try { await loadPollPage(); } catch { /* Library reports its own retryable error. */ }
+        if (cancelled || ownerRef.current !== user.token) return;
         const saved = key ? JSON.parse(localStorage.getItem(key) || 'null') : null;
         if (saved?.session_id && /^[a-f0-9]{32}$/.test(saved.session_id)) {
           selectSession(saved);
@@ -149,8 +182,12 @@ export default function PollHost() {
       }
     }
     bootstrap();
-    return () => { cancelled = true; pollingRef.current?.abort(); pollingRef.current = null; scopeRef.current = null; };
-  }, [user?.token, key, refresh, selectSession]);
+    return () => {
+      cancelled = true;
+      listRequestRef.current?.abort(); listRequestRef.current = null;
+      pollingRef.current?.abort(); pollingRef.current = null; scopeRef.current = null;
+    };
+  }, [user?.token, key, refresh, selectSession, loadPollPage]);
 
   useEffect(() => {
     if (!session?.session_id || !user?.token || session.status === 'closed') return;
@@ -169,22 +206,28 @@ export default function PollHost() {
   async function createPoll(event) {
     event.preventDefault();
     const draft = validateDraft(question, optionText);
-    if (draft.error) return;
+    if (draft.error || listRequestRef.current) return;
     await action(async () => {
       const poll = await request('/polls', user.token, 'POST', { question: draft.question, options: draft.options });
       if (ownerRef.current !== user.token) return;
-      setPolls(previous => [poll, ...previous]); setSelectedId(poll.id);
       setQuestion('');
+      // A successful save is not undone by a failed refresh; report it separately.
+      try { await loadPollPage(0, poll.id); }
+      catch {
+        if (ownerRef.current === user.token)
+          setLibraryError('Anket kaydedildi ancak liste yenilenemedi. İlk sayfayı yenileyin.');
+      }
     });
   }
   async function reloadPolls() {
-    const listing = await request('/polls?limit=50', user.token);
-    if (ownerRef.current !== user.token) return;
-    setPolls(listing.items);
-    setSelectedId(listing.items[0]?.id || '');
+    await loadPollPage(0);
+  }
+  function navigatePolls(offset) {
+    if (busyRef.current || listRequestRef.current) return;
+    loadPollPage(offset).catch(() => {});
   }
   async function openSession() {
-    if (!selectedId) return;
+    if (!selectedId || listRequestRef.current) return;
     await action(async () => {
       const created = await request('/polls/' + selectedId + '/sessions', user.token, 'POST');
       if (ownerRef.current !== user.token) return;
@@ -231,14 +274,28 @@ export default function PollHost() {
       <section className="qb-poll-host__panel">
         <h2>Anket başlat</h2>
         <label>Hazır anket
-          <select value={selectedId} onChange={e => setSelectedId(e.target.value)}>
+          <select value={selectedId} disabled={busy || libraryLoading} onChange={e => setSelectedId(e.target.value)}>
             <option value="">Anket seçin</option>
             {polls.map(p => <option key={p.id} value={p.id}>{p.question}</option>)}
           </select>
         </label>
+        <div className="qb-poll-host__library" role="group" aria-label="Anket kütüphanesi sayfaları">
+          <p role="status">{libraryLoading ? 'Anket listesi yükleniyor…'
+            : 'Sayfa ' + (pollPage.offset / POLL_PAGE_SIZE + 1) + ' · ' + polls.length + ' anket'}</p>
+          <div className="qb-poll-host__actions">
+            <button type="button" disabled={busy || libraryLoading || pollPage.offset === 0}
+              onClick={() => navigatePolls(pollPage.offset - POLL_PAGE_SIZE)}>Önceki</button>
+            <button type="button" disabled={busy || libraryLoading || !pollPage.hasMore || pollPage.offset >= MAX_POLL_OFFSET}
+              onClick={() => navigatePolls(pollPage.offset + POLL_PAGE_SIZE)}>Sonraki</button>
+            <button type="button" disabled={busy || libraryLoading}
+              onClick={() => navigatePolls(0)}>İlk sayfayı yenile</button>
+          </div>
+        </div>
+        {libraryError && <p role="alert" className="qb-poll-host__error">{libraryError}</p>}
+        {!libraryLoading && !libraryError && !polls.length && <p>Bu sayfada kayıtlı anket yok.</p>}
         {selectedPoll && Array.isArray(selectedPoll.options) && <PollPreview title="Yayın öncesi önizleme"
           question={selectedPoll.question} options={selectedPoll.options} />}
-        <button type="button" disabled={!selectedId || busy || session?.status === 'open'}
+        <button type="button" disabled={!selectedId || busy || libraryLoading || session?.status === 'open'}
           onClick={openSession}>Yeni anket oturumu aç</button>
         <form onSubmit={createPoll}>
           <h3>Yeni anket oluştur</h3>
@@ -253,7 +310,7 @@ export default function PollHost() {
           </p>
           {question.trim() && draft.error && <p className="qb-poll-host__error" role="status">{draft.error}</p>}
           {!draft.error && <PollPreview title="Taslak önizleme" question={draft.question} options={draft.options} />}
-          <button disabled={busy || Boolean(draft.error)} type="submit">Anketi kaydet</button>
+          <button disabled={busy || libraryLoading || Boolean(draft.error)} type="submit">Anketi kaydet</button>
         </form>
         <PollExcelImport token={user.token} onImported={reloadPolls} />
       </section>

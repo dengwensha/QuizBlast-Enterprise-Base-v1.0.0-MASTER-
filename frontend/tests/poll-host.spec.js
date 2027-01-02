@@ -184,3 +184,68 @@ test('POLL-A01-S01 history recovers prior closed results without changing live c
     expect(errors).toEqual([]);
   } finally { unblock(); await context.close(); }
 });
+
+test('POLL-A01-S03 library navigates beyond fifty definitions and recovers after a failed page', async ({ page }) => {
+  await page.addInitScript(() => {
+    const jwt = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+    localStorage.setItem('quizblast_user', JSON.stringify({ email: 'library@example.test', token: 'test.' + jwt + '.sig' }));
+  });
+  const definitions = Array.from({ length: 51 }, (_, i) => ({
+    id: (i + 1).toString(16).padStart(32, '0'), question: 'Anket ' + (i + 1), options: ['Evet', 'Hayır'], revision: 1,
+  }));
+  const createdId = 'f'.repeat(32);
+  let failNext = true;
+  const errors = [], offsets = [], mutations = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.route('**/api/**', async route => {
+    const req = route.request(), url = new URL(req.url());
+    const reply = (status, json) => route.fulfill({ status, json });
+    if (url.pathname === '/api/release-features') return reply(200, { poll_enabled: true });
+    if (!req.headers().authorization?.startsWith('Bearer test.')) return reply(401, {});
+    if (url.pathname === '/api/polls' && req.method() === 'GET') {
+      const offset = Number(url.searchParams.get('offset'));
+      const limit = Number(url.searchParams.get('limit'));
+      offsets.push(offset);
+      if (offset === 50 && failNext) { failNext = false; return reply(503, {}); }
+      return reply(200, { items: definitions.slice(offset, offset + limit), has_more: definitions.length > offset + limit });
+    }
+    if (url.pathname === '/api/polls' && req.method() === 'POST') {
+      mutations.push(url.pathname);
+      const poll = { ...req.postDataJSON(), id: createdId, revision: 1 };
+      definitions.unshift(poll);
+      return reply(201, poll);
+    }
+    return reply(404, {});
+  });
+  await page.goto('http://localhost:5173/?poll-host=1');
+  const select = page.getByRole('combobox', { name: 'Hazır anket' });
+  const pages = page.getByRole('group', { name: 'Anket kütüphanesi sayfaları' });
+  const next = pages.getByRole('button', { name: 'Sonraki' });
+  const previous = pages.getByRole('button', { name: 'Önceki' });
+  const preview = page.getByRole('region', { name: 'Yayın öncesi önizleme' });
+  await expect(pages.getByRole('status')).toHaveText('Sayfa 1 · 50 anket');
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(page.getByText('Anket listesi alınamadı. Yeniden deneyin.')).toBeVisible();
+  await expect(select).toHaveValue(definitions[0].id);
+  await next.click();
+  await expect(pages.getByRole('status')).toHaveText('Sayfa 2 · 1 anket');
+  await expect(select).toHaveValue(definitions[50].id);
+  await expect(preview.getByText('Anket 51')).toBeVisible();
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(pages.getByRole('status')).toHaveText('Sayfa 1 · 50 anket');
+  await next.click();
+  await expect(pages.getByRole('status')).toHaveText('Sayfa 2 · 1 anket');
+  await page.getByLabel('Soru', { exact: true }).fill('Yeni anket');
+  await page.getByRole('button', { name: 'Anketi kaydet' }).click();
+  await expect(pages.getByRole('status')).toHaveText('Sayfa 1 · 50 anket');
+  await expect(select).toHaveValue(createdId);
+  await expect(preview.getByText('Yeni anket')).toBeVisible();
+  // StrictMode may abort and repeat the initial read in development.
+  expect(offsets.slice(-5)).toEqual([50, 50, 0, 50, 0]);
+  expect(offsets.slice(0, -5).length).toBeGreaterThan(0);
+  expect(offsets.slice(0, -5).every(offset => offset === 0)).toBe(true);
+  expect(mutations).toEqual(['/api/polls']);
+  expect(errors).toEqual([]);
+});
