@@ -38,3 +38,9 @@
 .qb-poll-history__sessions li{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;border:1px solid var(--qb-card-outline,#d2e5fb);border-radius:12px}
 .qb-poll-history__sessions button[aria-pressed="true"]{outline:2px solid var(--qb-primary-700,#1e40af);outline-offset:2px}
 .qb-poll-history__result{margin-top:24px;padding-top:12px;border-top:1px solid var(--qb-border,#dbe5ef)}
+
+/* POLL-A01-S02: authoring and pre-launch preview */
+.qb-poll-host__preview{margin:14px 0;padding:14px;border:1px solid var(--qb-card-outline,#d2e5fb);border-radius:12px;background:var(--qb-primary-50,#f0f6ff);overflow-wrap:anywhere}
+.qb-poll-host__preview h4{margin:0 0 8px;color:var(--qb-primary-700,#1e40af);font-size:14px}
+.qb-poll-host__preview p{margin:0 0 8px;font-weight:650}
+.qb-poll-host__preview ol{display:grid;gap:4px;margin:0;padding-inline-start:24px}

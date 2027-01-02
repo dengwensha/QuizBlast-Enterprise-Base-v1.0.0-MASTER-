@@ -27,6 +27,30 @@ const describe = error => ({
   poll_session_closed: 'Anket daha önce kapatılmış.',
 }[error?.message] || 'İşlem başarısız oldu. Bağlantınızı kontrol edip tekrar deneyin.');
 
+// Advisory client checks; PollCreate remains the authoritative validator.
+function validateDraft(question, optionText) {
+  const normalizedQuestion = question.trim();
+  const options = optionText.split('\n').map(value => value.trim()).filter(Boolean);
+  let error = '';
+  if (!normalizedQuestion || Array.from(normalizedQuestion).length > 500)
+    error = 'Soru 1–500 karakter olmalıdır.';
+  else if (options.length < 2 || options.length > 6)
+    error = '2–6 seçenek girin.';
+  else if (options.some(value => Array.from(value).length > 160))
+    error = 'Her seçenek en fazla 160 karakter olmalıdır.';
+  else if (new Set(options.map(value => value.toLowerCase())).size !== options.length)
+    error = 'Seçenekler birbirinden farklı olmalıdır.';
+  return { question: normalizedQuestion, options, error };
+}
+
+function PollPreview({ title, question, options }) {
+  return <section className="qb-poll-host__preview" aria-label={title}>
+    <h4>{title}</h4>
+    <p>{question}</p>
+    <ol>{options.map((option, index) => <li key={index}>{option}</li>)}</ol>
+  </section>;
+}
+
 function CopyLink({ value, label, buttonLabel }) {
   const field = useRef(null);
   const [feedback, setFeedback] = useState('');
@@ -144,9 +168,10 @@ export default function PollHost() {
   }
   async function createPoll(event) {
     event.preventDefault();
-    const options = optionText.split('\n').map(x => x.trim()).filter(Boolean);
+    const draft = validateDraft(question, optionText);
+    if (draft.error) return;
     await action(async () => {
-      const poll = await request('/polls', user.token, 'POST', { question: question.trim(), options });
+      const poll = await request('/polls', user.token, 'POST', { question: draft.question, options: draft.options });
       if (ownerRef.current !== user.token) return;
       setPolls(previous => [poll, ...previous]); setSelectedId(poll.id);
       setQuestion('');
@@ -182,6 +207,8 @@ export default function PollHost() {
     if (key) localStorage.removeItem(key);
     selectSession(null); setError('');
   }
+  const draft = validateDraft(question, optionText);
+  const selectedPoll = polls.find(poll => poll.id === selectedId);
   const link = session?.invite ? APP_URL + '/?poll=' + encodeURIComponent(session.invite) : '';
   const displayLink = session?.display_key ? APP_URL + '/#poll-display=' + encodeURIComponent(session.session_id) + '&key=' + encodeURIComponent(session.display_key) : '';
   if (!user) return <main className="qb-poll-host"><section className="qb-poll-host__panel">
@@ -209,6 +236,8 @@ export default function PollHost() {
             {polls.map(p => <option key={p.id} value={p.id}>{p.question}</option>)}
           </select>
         </label>
+        {selectedPoll && Array.isArray(selectedPoll.options) && <PollPreview title="Yayın öncesi önizleme"
+          question={selectedPoll.question} options={selectedPoll.options} />}
         <button type="button" disabled={!selectedId || busy || session?.status === 'open'}
           onClick={openSession}>Yeni anket oturumu aç</button>
         <form onSubmit={createPoll}>
@@ -219,7 +248,12 @@ export default function PollHost() {
           <label>Seçenekler (her satıra bir seçenek, 2–6)
             <textarea rows={5} value={optionText} onChange={e => setOptionText(e.target.value)} required />
           </label>
-          <button disabled={busy || !question.trim()} type="submit">Anketi kaydet</button>
+          <p className="qb-poll-host__hint" aria-live="polite">
+            {draft.options.length} seçenek · Her seçenek en fazla 160 karakter
+          </p>
+          {question.trim() && draft.error && <p className="qb-poll-host__error" role="status">{draft.error}</p>}
+          {!draft.error && <PollPreview title="Taslak önizleme" question={draft.question} options={draft.options} />}
+          <button disabled={busy || Boolean(draft.error)} type="submit">Anketi kaydet</button>
         </form>
         <PollExcelImport token={user.token} onImported={reloadPolls} />
       </section>

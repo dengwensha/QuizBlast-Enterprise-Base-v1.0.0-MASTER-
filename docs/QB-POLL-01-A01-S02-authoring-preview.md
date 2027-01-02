@@ -1,0 +1,7 @@
+# QB-POLL-01-A01-S02 — Authoring validation and previews
+
+Date: 2027-01-02 Europe/Istanbul. Start/Reviewed: 6e5ecf62f8ce03d9a04682be5f1efe5801610196. S01-FIX01 exact-head hosted Migration 53254346812 and Production Build 53254346817 SUCCESS; Poll Host Playwright step 46 in job 164918677204 passed.
+
+Build justification: the existing single-question authoring form allowed invalid option counts, overlong and duplicate options to reach the server, and did not show the normalized draft or saved definition before publication. Introduce advisory draft validation and read-only previews, without changing the API, schema, flags, session flow or server validation. Blank lines and surrounding whitespace retain existing behavior; JavaScript lowercase detects common case-insensitive duplicates, while Python casefold on the API remains authoritative for all Unicode. No editing of persisted definitions. Pagination beyond the existing first 50 definitions is deferred to a separate increment.
+
+Acceptance: invalid 1/7-option, duplicate and overlong inputs cannot be saved; correct trimmed options appear in draft and saved preview, and existing create/live/reload/close and S01 history remain covered. Exact-head hosted Migration and Production Build (including Poll Host browser step) required before acceptance; physical UI remains pending. No production permission. Production Security Gate NO-GO; F-03/F-05/F-06 and physical setup evidence remain open. No main/live/user-PC changes.
