@@ -376,14 +376,14 @@ export default function PollHost() {
         <form onSubmit={createPoll}>
           <h3>Yeni anket oluştur</h3>
           <label>Soru
-            <textarea rows={2} value={question} maxLength={500} disabled={busy}
+            <textarea aria-label="Soru" rows={2} value={question} maxLength={500} disabled={busy}
               onChange={e => { setQuestion(e.target.value); setDraftDirty(true); }} required />
           </label>
           <fieldset className="qb-poll-host__options">
             <legend>Seçenekler (2–6)</legend>
             {optionRows.map((value, index) => <div className="qb-poll-host__option-row" key={index}>
               <label>Seçenek {index + 1}
-                <textarea rows={2} value={value} disabled={busy}
+                <textarea aria-label={'Seçenek ' + (index + 1)} rows={2} value={value} disabled={busy}
                   onChange={event => changeOption(index, event.target.value)} required />
               </label>
               <div className="qb-poll-host__actions">

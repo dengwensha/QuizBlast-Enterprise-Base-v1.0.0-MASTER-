@@ -51,8 +51,13 @@ test('POLL-01C-02 host creates poll, sees owner aggregates, reloads and closes',
   try {
     await page.goto('http://localhost:5173/?poll-host=1');
     await expect(page.getByRole('heading', { name: 'Canlı anket yönetimi' })).toBeVisible();
-    await page.getByLabel('Soru', { exact: true }).fill('Do you prefer CAD or CAM?');
+    const questionField = page.getByLabel('Soru', { exact: true });
+    await expect(questionField).toBeVisible();
+    await questionField.fill('Do you prefer CAD or CAM?');
+    await expect(questionField).toHaveValue('Do you prefer CAD or CAM?');
     const option = index => page.getByLabel('Seçenek ' + index, { exact: true });
+    await expect(option(1)).toHaveValue('Evet');
+    await expect(option(2)).toHaveValue('Hayır');
     const add = page.getByRole('button', { name: 'Seçenek ekle' });
     const save = page.getByRole('button', { name: 'Anketi kaydet' });
     await expect(page.getByRole('button', { name: 'Seçenek 1 sil' })).toBeDisabled();
