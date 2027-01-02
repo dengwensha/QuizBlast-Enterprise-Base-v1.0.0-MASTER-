@@ -84,11 +84,15 @@ test('POLL-A01-S01 history recovers prior closed results without changing live c
   const context = await browser.newContext({ viewport: { width: 1365, height: 900 } });
   const pollId = 'a'.repeat(32), liveId = 'b'.repeat(32), oldId = 'c'.repeat(32), emptyId = 'd'.repeat(32);
   await context.addInitScript(({ pollId, liveId }) => {
+    // Init scripts run on every document, including reload. Seed the fixture
+    // exactly once in this tab so deliberately removed state stays removed.
+    if (sessionStorage.getItem('qb_poll_history_fixture_seeded')) return;
     const jwt = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
     localStorage.setItem('quizblast_user', JSON.stringify({ email: 'history@example.test', token: 'test.' + jwt + '.sig' }));
     localStorage.setItem('qb_poll_host_history@example.test', JSON.stringify({
       poll_id: pollId, session_id: liveId, invite: 'e'.repeat(43), status: 'open', definition_revision: 1,
     }));
+    sessionStorage.setItem('qb_poll_history_fixture_seeded', '1');
   }, { pollId, liveId });
   const page = await context.newPage();
   const mutations = [];
@@ -151,6 +155,7 @@ test('POLL-A01-S01 history recovers prior closed results without changing live c
     await expect(page.getByRole('button', { name: 'Anketi kapat' })).toBeVisible();
     await page.evaluate(() => localStorage.removeItem('qb_poll_host_history@example.test'));
     await page.reload();
+    expect(await page.evaluate(() => localStorage.getItem('qb_poll_host_history@example.test'))).toBeNull();
     await expect(page.getByText('Başlamak için bir anket oturumu açın.')).toBeVisible();
     await page.getByRole('button', { name: 'Sonuç değerlendirme' }).click();
     await page.getByLabel('Değerlendirilecek anket').selectOption(pollId);
