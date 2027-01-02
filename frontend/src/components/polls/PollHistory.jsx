@@ -59,18 +59,90 @@ function dateLabel(value) {
     : 'Tarih bilgisi yok';
 }
 
+const numberLabel = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 2 });
+const rate = (part, total) => total > 0 ? part * 100 / total : null;
+const percentLabel = value => value === null ? '—' : '%' + numberLabel.format(value);
+function signedLabel(value, suffix = '') {
+  if (value === null) return '—';
+  const rounded = Math.round(Math.abs(value) * 100) / 100;
+  return (rounded === 0 ? '' : value > 0 ? '+' : '−') + numberLabel.format(rounded) + suffix;
+}
+const difference = (a, b) => a === null || b === null ? null : b - a;
+
+// Do not compare inconsistent counts, mismatched definitions or open sessions.
+function comparableAggregate(result) {
+  return result?.status === 'closed' && Number.isInteger(result.definition_revision)
+    && typeof result.question === 'string'
+    && Number.isSafeInteger(result.total_votes) && result.total_votes >= 0
+    && Number.isSafeInteger(result.registered_participants)
+    && result.registered_participants >= result.total_votes
+    && Array.isArray(result.options) && result.options.length >= 2 && result.options.length <= 6
+    && result.options.every((option, index) => option.index === index && typeof option.label === 'string'
+      && Number.isSafeInteger(option.votes) && option.votes >= 0 && option.votes <= result.total_votes)
+    && result.options.reduce((sum, option) => sum + option.votes, 0) === result.total_votes;
+}
+function sameDefinition(a, b) {
+  return a.definition_revision === b.definition_revision && a.question === b.question
+    && a.options.length === b.options.length
+    && a.options.every((option, index) => option.index === b.options[index].index && option.label === b.options[index].label);
+}
+function sessionLabel(session) {
+  return dateLabel(session.created_at) + ' · ' + session.session_id.slice(-8);
+}
+
+function SessionComparison({ baseline, current, onClear }) {
+  const a = baseline.result;
+  const b = current?.result;
+  const sameSession = b?.session_id === a.session_id;
+  const compatible = b && !sameSession && comparableAggregate(b) && sameDefinition(a, b);
+  const responseA = rate(a.total_votes, a.registered_participants);
+  const responseB = compatible ? rate(b.total_votes, b.registered_participants) : null;
+  return <section className="qb-poll-history__comparison" aria-label="Oturum karşılaştırması">
+    <h3>Oturum karşılaştırması</h3>
+    <p>Referans A: {sessionLabel(baseline.session)} · Sürüm {a.definition_revision}</p>
+    <button type="button" onClick={onClear}>Referansı temizle</button>
+    {!b || sameSession ? <p>Karşılaştırmak için aynı anketin başka bir tamamlanmış oturumunu seçin.</p>
+      : !compatible ? <p role="alert">Oturumların sürümü, soru/seçenek içeriği veya oy verileri uyuşmuyor; karşılaştırma yapılmadı.</p>
+      : <>
+        <p>Seçili B: {sessionLabel(current.session)} · Sürüm {b.definition_revision}</p>
+        <p className="qb-poll-host__hint">Fark = B − A. yp: yüzde puan. Seçenek yüzdeleri geçerli oylar üzerinden, yanıt oranı kayıtlı katılımcılar üzerinden hesaplanır. Payda sıfırsa oran gösterilmez.</p>
+        <div className="qb-poll-history__table-wrap">
+          <table>
+            <caption>İki tamamlanmış oturumun sonuçları</caption>
+            <thead><tr><th scope="col">Ölçüm</th><th scope="col">Referans A</th><th scope="col">Seçili B</th><th scope="col">Fark (B − A)</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Geçerli oy</th><td>{a.total_votes}</td><td>{b.total_votes}</td><td>{signedLabel(b.total_votes - a.total_votes)}</td></tr>
+              <tr><th scope="row">Kayıtlı katılımcı</th><td>{a.registered_participants}</td><td>{b.registered_participants}</td><td>{signedLabel(b.registered_participants - a.registered_participants)}</td></tr>
+              <tr><th scope="row">Yanıt oranı</th><td>{percentLabel(responseA)}</td><td>{percentLabel(responseB)}</td><td>{signedLabel(difference(responseA, responseB), ' yp')}</td></tr>
+              {a.options.map((option, index) => {
+                const other = b.options[index];
+                const shareA = rate(option.votes, a.total_votes);
+                const shareB = rate(other.votes, b.total_votes);
+                return <tr key={option.index}><th scope="row">{option.label}</th>
+                  <td>{option.votes} oy · {percentLabel(shareA)}</td>
+                  <td>{other.votes} oy · {percentLabel(shareB)}</td>
+                  <td>{signedLabel(difference(shareA, shareB), ' yp')}</td></tr>;
+              })}
+            </tbody>
+          </table>
+        </div>
+      </>}
+  </section>;
+}
+
 export default function PollHistory({ token }) {
   const [pollOffset, setPollOffset] = useState(0);
   const [pollId, setPollId] = useState('');
   const [sessionOffset, setSessionOffset] = useState(0);
   const [sessionId, setSessionId] = useState('');
+  const [baseline, setBaseline] = useState(null);
   const polls = useScopedGet(token, '/polls?limit=' + PAGE_SIZE + '&offset=' + pollOffset);
   const history = useScopedGet(token, SESSION_ID.test(pollId)
     ? '/polls/' + pollId + '/sessions?limit=' + PAGE_SIZE + '&offset=' + sessionOffset : null);
   const result = useScopedGet(token, SESSION_ID.test(sessionId) ? '/poll-sessions/' + sessionId + '/results' : null);
 
   function selectPoll(id) {
-    setPollId(id); setSessionOffset(0); setSessionId('');
+    setPollId(id); setSessionOffset(0); setSessionId(''); setBaseline(null);
   }
   function changePollPage(offset) {
     selectPoll(''); setPollOffset(offset);
@@ -80,8 +152,10 @@ export default function PollHistory({ token }) {
   }
 
   const chosen = history.data?.items?.find(item => item.session_id === sessionId);
-  const validResult = chosen && result.data?.session_id === sessionId && result.data?.status === 'closed'
+  const validResult = chosen?.status === 'closed' && result.data?.session_id === sessionId && result.data?.status === 'closed'
     && result.data.definition_revision === chosen.definition_revision && Array.isArray(result.data.options);
+  const current = validResult ? { session: chosen, result: result.data } : null;
+  const reference = baseline?.pollId === pollId ? baseline : null;
 
   return <section className="qb-poll-host__panel qb-poll-history" aria-label="Sonuç değerlendirme">
     <h2>Geçmiş anket sonuçları</h2>
@@ -118,8 +192,12 @@ export default function PollHistory({ token }) {
     </>}
     {sessionId && <div aria-label="Geçmiş oturum değerlendirmesi" className="qb-poll-history__result">
       <RequestStatus request={result} />
-      {validResult ? <PollResultSummary result={result.data} prefix="poll-history" />
-        : result.data && <p role="alert">Seçilen tamamlanmış oturumun sonucu doğrulanamadı.</p>}
+      {validResult ? <>
+        <PollResultSummary result={result.data} prefix="poll-history" />
+        {comparableAggregate(result.data) && reference?.result.session_id !== sessionId &&
+          <button type="button" onClick={() => setBaseline({ pollId, ...current })}>Referans A olarak seç</button>}
+      </> : result.data && <p role="alert">Seçilen tamamlanmış oturumun sonucu doğrulanamadı.</p>}
     </div>}
+    {reference && <SessionComparison baseline={reference} current={current} onClear={() => setBaseline(null)} />}
   </section>;
 }

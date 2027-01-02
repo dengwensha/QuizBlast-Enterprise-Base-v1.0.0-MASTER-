@@ -65,3 +65,12 @@
 
 /* POLL-A01-S07: preserve multiline owner live and historical result labels. */
 .qb-poll-host__result-question,.qb-poll-host__bars .qb-poll-host__row>span{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+
+/* POLL-A02-S08: read-only session comparison; table remains scrollable on narrow screens. */
+.qb-poll-history__comparison{margin-top:24px;padding-top:12px;border-top:1px solid var(--qb-card-outline,#d2e5fb)}
+.qb-poll-history__table-wrap{overflow-x:auto;max-width:100%;margin-top:12px}
+.qb-poll-history__comparison table{border-collapse:collapse;width:100%;min-width:440px;font-variant-numeric:tabular-nums}
+.qb-poll-history__comparison caption{text-align:left;color:var(--qb-text-secondary,#52647e);padding:8px 0;font-size:13px}
+.qb-poll-history__comparison th,.qb-poll-history__comparison td{padding:10px;text-align:left;vertical-align:top;border-bottom:1px solid var(--qb-border,#dbe5ef);overflow-wrap:anywhere}
+.qb-poll-history__comparison th{white-space:pre-wrap}
+.qb-poll-history__comparison thead{background:var(--qb-primary-50,#eff6ff);color:var(--qb-primary-700,#1e40af)}

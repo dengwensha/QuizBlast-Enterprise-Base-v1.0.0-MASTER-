@@ -374,3 +374,80 @@ test('POLL-A01-S05 copies an existing definition into a draft without changing t
   expect(mutations).toEqual([{ method: 'POST', path: '/api/polls', body: { question: 'Yeni kopya', options: ['CAD', 'CAE\nİleri'] } }]);
   expect(errors).toEqual([]);
 });
+
+test('POLL-A02-S08 compares compatible closed sessions across pages without inventing rates', async ({ page }) => {
+  await page.addInitScript(() => {
+    const jwt = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+    localStorage.setItem('quizblast_user', JSON.stringify({ email: 'comparison@example.test', token: 'test.' + jwt + '.sig' }));
+  });
+  const pollId = 'a'.repeat(32), otherPollId = 'b'.repeat(32);
+  const aId = 'c'.repeat(32), bId = 'd'.repeat(32), zeroId = 'e'.repeat(32), mismatchId = 'f'.repeat(32);
+  const sameRevisionMismatchId = '1'.repeat(32);
+  const item = (id, revision = 1) => ({ session_id: id, status: 'closed', definition_revision: revision, created_at: '2026-12-12T12:00:00Z' });
+  const result = (id, registered, first, second, revision = 1, labels = ['CAD', 'CAM']) => ({
+    ...item(id, revision), question: 'Topic?', registered_participants: registered, total_votes: first + second,
+    response_rate_percent: registered ? (first + second) * 100 / registered : 0,
+    options: [first, second].map((votes, index) => ({
+      index, label: labels[index], votes, percent: first + second ? votes * 100 / (first + second) : 0,
+    })),
+  });
+  const fixtures = {
+    [aId]: result(aId, 8, 3, 1),
+    [bId]: result(bId, 10, 2, 6),
+    [zeroId]: result(zeroId, 0, 0, 0),
+    [mismatchId]: result(mismatchId, 8, 4, 4, 2),
+    [sameRevisionMismatchId]: result(sameRevisionMismatchId, 8, 4, 4, 1, ['CAD', 'Other']),
+  };
+  const mutations = [], errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/**', async route => {
+    const req = route.request(), url = new URL(req.url()), path = url.pathname;
+    const reply = (status, json) => route.fulfill({ status, json });
+    if (req.method() !== 'GET') { mutations.push(path); return reply(500, {}); }
+    if (path === '/api/release-features') return reply(200, { poll_enabled: true });
+    if (!req.headers().authorization?.startsWith('Bearer test.')) return reply(401, {});
+    if (path === '/api/polls') return reply(200, { items: [
+      { id: pollId, question: 'Topic?' }, { id: otherPollId, question: 'Other poll?' },
+    ], has_more: false });
+    if (path === '/api/polls/' + pollId + '/sessions') return reply(200, url.searchParams.get('offset') === '20'
+      ? { items: [item(bId), item(zeroId), item(mismatchId, 2), item(sameRevisionMismatchId)], has_more: false }
+      : { items: [item(aId)], has_more: true });
+    if (path === '/api/polls/' + otherPollId + '/sessions') return reply(200, { items: [], has_more: false });
+    const id = path.split('/')[3];
+    if (path === '/api/poll-sessions/' + id + '/results' && fixtures[id]) return reply(200, fixtures[id]);
+    return reply(404, {});
+  });
+  await page.goto('http://localhost:5173/?poll-host=1');
+  await page.getByRole('button', { name: 'Sonuç değerlendirme' }).click();
+  const pollSelect = page.getByLabel('Değerlendirilecek anket');
+  await pollSelect.selectOption(pollId);
+  await page.getByTestId('poll-history-session-' + aId).click();
+  await expect(page.getByTestId('poll-history-total-votes')).toHaveText('4');
+  await page.getByRole('button', { name: 'Referans A olarak seç' }).click();
+  const comparison = page.getByRole('region', { name: 'Oturum karşılaştırması' });
+  await expect(comparison.getByText(/başka bir tamamlanmış oturumu/)).toBeVisible();
+  await page.getByRole('group', { name: 'Oturum sayfaları' }).getByRole('button', { name: 'Sonraki' }).click();
+  await page.getByTestId('poll-history-session-' + bId).click();
+  const table = comparison.getByRole('table');
+  const cells = label => table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: label, exact: true }) }).getByRole('cell');
+  await expect(cells('Geçerli oy')).toHaveText(['4', '8', '+4']);
+  await expect(cells('Kayıtlı katılımcı')).toHaveText(['8', '10', '+2']);
+  await expect(cells('Yanıt oranı')).toHaveText(['%50', '%80', '+30 yp']);
+  await expect(cells('CAD')).toHaveText(['3 oy · %75', '2 oy · %25', '−50 yp']);
+  await expect(cells('CAM')).toHaveText(['1 oy · %25', '6 oy · %75', '+50 yp']);
+  await page.getByTestId('poll-history-session-' + zeroId).click();
+  await expect(cells('Yanıt oranı')).toHaveText(['%50', '—', '—']);
+  await expect(cells('CAD')).toHaveText(['3 oy · %75', '0 oy · —', '—']);
+  await page.getByTestId('poll-history-session-' + mismatchId).click();
+  await expect(comparison.getByRole('alert')).toContainText('karşılaştırma yapılmadı');
+  await expect(table).toHaveCount(0);
+  await page.getByTestId('poll-history-session-' + sameRevisionMismatchId).click();
+  await expect(page.getByRole('progressbar', { name: 'Other', exact: true })).toBeVisible();
+  await expect(comparison.getByRole('alert')).toContainText('karşılaştırma yapılmadı');
+  await expect(table).toHaveCount(0);
+  await pollSelect.selectOption(otherPollId);
+  await expect(comparison).toHaveCount(0);
+  await expect(page.getByText('Bu anketin tamamlanmış oturumu yok.')).toBeVisible();
+  expect(mutations).toEqual([]);
+  expect(errors).toEqual([]);
+});

@@ -1,0 +1,7 @@
+# QB-POLL-01-A02-S08 — Compare two closed executions of the same poll
+
+Date: 2027-01-02 Europe/Istanbul. Start/Reviewed: 3f671f806407583fce444f755c8cd8904546ffc2. S07 exact-head Migration 53279057898 and Production Build 53279057856 SUCCESS.
+
+BUILD JUSTIFIED: S01 history reads individual owner-only closed results; no comparison currently exists. The existing aggregate endpoint already returns accepted count, registered count, revision, question and ordered choice counts. Pin one validated closed session as A in memory, select a distinct closed session B from the same definition (including across history pages), compare only matching revision/question/ordered choice labels. Clear on definition/credential/view change. No API changes, new persistence, identity joins, PII, or writes. Reject inconsistent counts; derive shares and response percentages from the underlying counts, round display to two decimals, B−A difference in percentage points, undefined rates when denominator is zero. Independent sessions do not establish individual change or statistical significance.
+
+Acceptance: known unequal denominators and correct counts/shares/differences, zero-denominator handling, reject revision and label mismatch, reference persists across session pagination only and is cleared on poll change; network read-only. Existing owner/history and live regressions retained. Hosted Migration/Production Build and browser acceptance required; physical UI pending. Production Security Gate NO-GO; F-03/F-05/F-06 open. No schema/grant/main/live/user-PC changes.
