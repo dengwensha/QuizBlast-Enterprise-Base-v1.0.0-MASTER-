@@ -81,7 +81,8 @@ export default function PollHost() {
   const { user } = useAuth();
   const [polls, setPolls] = useState([]);
   const [selectedId, setSelectedId] = useState('');
-  const [pollPage, setPollPage] = useState({ offset: 0, hasMore: false });
+  const [pollPage, setPollPage] = useState({ offset: 0, hasMore: false, query: '' });
+  const [searchText, setSearchText] = useState('');
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryError, setLibraryError] = useState('');
   const listRequestRef = useRef(null);
@@ -133,7 +134,7 @@ export default function PollHost() {
     }
   }, [user?.token]);
 
-  const loadPollPage = useCallback(async (offset = 0, preferredId = '') => {
+  const loadPollPage = useCallback(async (offset = 0, preferredId = '', query = '') => {
     if (!user?.token || ownerRef.current !== user.token || offset < 0 || offset > MAX_POLL_OFFSET) return;
     listRequestRef.current?.abort();
     const controller = new AbortController();
@@ -142,11 +143,12 @@ export default function PollHost() {
       && ownerRef.current === user.token;
     setLibraryLoading(true); setLibraryError('');
     try {
-      const listing = await request('/polls?limit=' + POLL_PAGE_SIZE + '&offset=' + offset,
-        user.token, 'GET', undefined, controller.signal);
+      const path = '/polls?limit=' + POLL_PAGE_SIZE + '&offset=' + offset
+        + (query ? '&q=' + encodeURIComponent(query) : '');
+      const listing = await request(path, user.token, 'GET', undefined, controller.signal);
       if (!isCurrent()) return;
       setPolls(listing.items);
-      setPollPage({ offset, hasMore: listing.has_more === true });
+      setPollPage({ offset, hasMore: listing.has_more === true, query });
       setSelectedId(listing.items.some(poll => poll.id === preferredId)
         ? preferredId : listing.items[0]?.id || '');
     } catch (reason) {
@@ -161,7 +163,7 @@ export default function PollHost() {
 
   useEffect(() => {
     selectSession(null); setPolls([]); setSelectedId(''); setError(''); setView('live');
-    setPollPage({ offset: 0, hasMore: false }); setLibraryLoading(false); setLibraryError('');
+    setPollPage({ offset: 0, hasMore: false, query: '' }); setSearchText(''); setLibraryLoading(false); setLibraryError('');
     if (!user?.token) { setLoading(false); return; }
     setLoading(true);
     let cancelled = false;
@@ -210,21 +212,32 @@ export default function PollHost() {
     await action(async () => {
       const poll = await request('/polls', user.token, 'POST', { question: draft.question, options: draft.options });
       if (ownerRef.current !== user.token) return;
-      setQuestion('');
+      setQuestion(''); setSearchText('');
       // A successful save is not undone by a failed refresh; report it separately.
       try { await loadPollPage(0, poll.id); }
       catch {
         if (ownerRef.current === user.token)
-          setLibraryError('Anket kaydedildi ancak liste yenilenemedi. İlk sayfayı yenileyin.');
+          setLibraryError('Anket kaydedildi ancak liste yenilenemedi. Aramayı temizleyip listeyi yenileyin.');
       }
     });
   }
   async function reloadPolls() {
+    if (ownerRef.current !== user?.token) return;
+    setSearchText('');
     await loadPollPage(0);
   }
-  function navigatePolls(offset) {
+  function navigatePolls(offset, query = pollPage.query) {
     if (busyRef.current || listRequestRef.current) return;
-    loadPollPage(offset).catch(() => {});
+    loadPollPage(offset, '', query).catch(() => {});
+  }
+  function searchPolls(event) {
+    event.preventDefault();
+    navigatePolls(0, searchText.trim());
+  }
+  function clearSearch() {
+    if (busyRef.current || listRequestRef.current) return;
+    setSearchText('');
+    navigatePolls(0, '');
   }
   async function openSession() {
     if (!selectedId || listRequestRef.current) return;
@@ -273,6 +286,17 @@ export default function PollHost() {
     {loading || loadedToken !== user.token ? <p role="status">Anketler yükleniyor…</p> : <div className="qb-poll-host__columns">
       <section className="qb-poll-host__panel">
         <h2>Anket başlat</h2>
+        <form className="qb-poll-host__search" onSubmit={searchPolls}>
+          <label>Anketlerde ara
+            <input type="search" value={searchText} maxLength={120} disabled={busy || libraryLoading}
+              onChange={event => setSearchText(event.target.value)} placeholder="Soru metni" />
+          </label>
+          <div className="qb-poll-host__actions">
+            <button type="submit" disabled={busy || libraryLoading}>Ara</button>
+            <button type="button" disabled={busy || libraryLoading} onClick={clearSearch}>Aramayı temizle</button>
+          </div>
+          {pollPage.query && <p className="qb-poll-host__hint">Uygulanan arama: {pollPage.query}</p>}
+        </form>
         <label>Hazır anket
           <select value={selectedId} disabled={busy || libraryLoading} onChange={e => setSelectedId(e.target.value)}>
             <option value="">Anket seçin</option>
@@ -292,7 +316,9 @@ export default function PollHost() {
           </div>
         </div>
         {libraryError && <p role="alert" className="qb-poll-host__error">{libraryError}</p>}
-        {!libraryLoading && !libraryError && !polls.length && <p>Bu sayfada kayıtlı anket yok.</p>}
+        {!libraryLoading && !libraryError && !polls.length && <p>
+          {pollPage.query ? 'Aramanıza uygun anket bulunamadı.' : 'Bu sayfada kayıtlı anket yok.'}
+        </p>}
         {selectedPoll && Array.isArray(selectedPoll.options) && <PollPreview title="Yayın öncesi önizleme"
           question={selectedPoll.question} options={selectedPoll.options} />}
         <button type="button" disabled={!selectedId || busy || libraryLoading || session?.status === 'open'}

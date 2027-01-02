@@ -30,9 +30,18 @@ def create_polls_router(session_factory, User, PollDefinition, authenticate):
     @router.get('')
     def list_polls(limit: int = Query(20, ge=1, le=100),
                    offset: int = Query(0, ge=0, le=1000000),
+                   q: str = Query('', max_length=120),
                    owner_id: int = Depends(owner)):
+        query = q.strip()
+        if '\x00' in query:
+            raise HTTPException(422, detail='poll_search_invalid')
         with session_factory() as db:
-            rows = db.query(PollDefinition).filter_by(owner_id=owner_id).order_by(
+            listing = db.query(PollDefinition).filter_by(owner_id=owner_id)
+            if query:
+                # Bound LIKE parameter; %, _ and the escape character are literal text.
+                escaped = query.replace('!', '!!').replace('%', '!%').replace('_', '!_')
+                listing = listing.filter(PollDefinition.question.ilike('%' + escaped + '%', escape='!'))
+            rows = listing.order_by(
                 PollDefinition.created_at.desc(), PollDefinition.id.desc()
             ).offset(offset).limit(limit + 1).all()
             return dict(items=[serialize_poll(row) for row in rows[:limit]],

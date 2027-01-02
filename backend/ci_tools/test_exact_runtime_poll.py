@@ -104,9 +104,9 @@ def main():
                 suite.addTest(ExactVoting(name))
         for case in (ExactDefinitions,ExactRegistration,ExactResults,ExactImport):
             suite.addTests(loader.loadTestsFromTestCase(case))
-        require(suite.countTestCases() == 40, "S11 chosen original test inventory changed")
+        require(suite.countTestCases() == 41, "S11 chosen original test inventory changed")
         result = unittest.TextTestRunner(verbosity=2).run(suite)
-        require(result.wasSuccessful() and result.testsRun == 40 and not result.skipped,
+        require(result.wasSuccessful() and result.testsRun == 41 and not result.skipped,
                 "S11 exact ACL Poll regression failed")
 
         # The actual API has written records. Check database-level immutability
@@ -141,7 +141,7 @@ def main():
         require(after == before, "S11 denied statements changed durable records")
         require(verify_effective_acl(app.engine, **kwargs) == (25,len(expected_columns()),5),
                 "S11 final application runtime ACL drift")
-        print("PASS A03-S11: 40 actual Poll tests under exact runtime ACL; no skips")
+        print("PASS A03-S11: 41 actual Poll tests under exact runtime ACL; no skips")
         print("PASS A03-S11: immutable poll records denied 42501; counts and effective ACL unchanged")
     finally:
         app.engine.dispose()

@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -146,6 +147,38 @@ class PollDefinitionsAcceptance(unittest.TestCase):
         self.assertEqual(len(page['items']), 2)
         self.assertTrue(page['has_more'])
         self.assertEqual(len(self.request(path='/polls?limit=2&offset=2')[1]['items']), 1)
+
+    def test_search_is_owner_scoped_literal_bounded_and_paginated(self):
+        def create(question, email=None):
+            status, poll = self.request('POST', data={'question': question, 'options': ['Yes', 'No']}, email=email)
+            self.assertEqual(status, 201)
+            return poll['id']
+
+        def search(q, **params):
+            return self.request(path='/polls?' + urlencode({'q': q, **params}))
+
+        first = create('Energy 100%_!')
+        second = create('ENERGY 100abc')
+        third = create('Energy planning')
+        create('Other topic')
+        create('Energy 100%_!', self.foreign_email)
+        status, page = search(' energy ', limit=2, offset=0)
+        self.assertEqual(status, 200)
+        self.assertTrue(page['has_more'])
+        status, later = search('ENERGY', limit=2, offset=2)
+        self.assertEqual(status, 200)
+        self.assertFalse(later['has_more'])
+        combined = [p['id'] for p in page['items'] + later['items']]
+        self.assertEqual(len(combined), 3)
+        self.assertEqual(set(combined), {first, second, third})
+        for keyword in ('%', '_', '!', '%_!', '100%'):
+            with self.subTest(keyword=keyword):
+                self.assertEqual([p['id'] for p in search(keyword)[1]['items']], [first])
+        self.assertEqual(search('missing phrase')[1]['items'], [])
+        self.assertEqual(len(search('   ')[1]['items']), 4)
+        self.assertEqual(search('x' * 121)[0], 422)
+        self.assertEqual(search('x\x00y')[0], 422)
+        self.assertEqual(self.request(path='/polls?q=energy', anonymous=True)[0], 401)
 
 
 if __name__ == '__main__':

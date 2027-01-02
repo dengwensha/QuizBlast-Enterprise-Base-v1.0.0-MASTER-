@@ -207,7 +207,9 @@ test('POLL-A01-S03 library navigates beyond fifty definitions and recovers after
       const limit = Number(url.searchParams.get('limit'));
       offsets.push(offset);
       if (offset === 50 && failNext) { failNext = false; return reply(503, {}); }
-      return reply(200, { items: definitions.slice(offset, offset + limit), has_more: definitions.length > offset + limit });
+      const q = (url.searchParams.get('q') || '').toLowerCase();
+      const matches = definitions.filter(p => p.question.toLowerCase().includes(q));
+      return reply(200, { items: matches.slice(offset, offset + limit), has_more: matches.length > offset + limit });
     }
     if (url.pathname === '/api/polls' && req.method() === 'POST') {
       mutations.push(url.pathname);
@@ -246,6 +248,26 @@ test('POLL-A01-S03 library navigates beyond fifty definitions and recovers after
   expect(offsets.slice(-5)).toEqual([50, 50, 0, 50, 0]);
   expect(offsets.slice(0, -5).length).toBeGreaterThan(0);
   expect(offsets.slice(0, -5).every(offset => offset === 0)).toBe(true);
+  // Search includes definitions beyond the first page, not only visible records.
+  const search = page.getByRole('searchbox', { name: 'Anketlerde ara' });
+  await search.fill('Anket 51');
+  await page.getByRole('button', { name: 'Ara', exact: true }).click();
+  await expect(pages.getByRole('status')).toHaveText('Sayfa 1 · 1 anket');
+  await expect(preview.getByText('Anket 51')).toBeVisible();
+  await expect(next).toBeDisabled();
+  await search.fill('Anket');
+  await search.press('Enter');
+  await expect(pages.getByRole('status')).toHaveText('Sayfa 1 · 50 anket');
+  await next.click();
+  await expect(pages.getByRole('status')).toHaveText('Sayfa 2 · 2 anket');
+  await expect(page.getByText('Uygulanan arama: Anket', { exact: true })).toBeVisible();
+  await search.fill('Bulunmayan');
+  await search.press('Enter');
+  await expect(page.getByText('Aramanıza uygun anket bulunamadı.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Yeni anket oturumu aç' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Aramayı temizle' }).click();
+  await expect(pages.getByRole('status')).toHaveText('Sayfa 1 · 50 anket');
+  await expect(select).toHaveValue(createdId);
   expect(mutations).toEqual(['/api/polls']);
   expect(errors).toEqual([]);
 });

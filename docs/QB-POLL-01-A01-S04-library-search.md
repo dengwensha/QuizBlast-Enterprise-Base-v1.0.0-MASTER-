@@ -1,0 +1,7 @@
+# QB-POLL-01-A01-S04 — Owner library question search
+
+Date: 2027-01-02 Europe/Istanbul. Start/Reviewed: 980dc6ecde6487c7b40ca664e450b8f5ab194e6e. S03 hosted Migration 53257583640 and Production Build 53257583683 SUCCESS (job 164928903873, Host step 46 PASS).
+
+BUILD JUSTIFIED: S03 supports navigation but searching only displayed records would miss other pages. Extend the existing owner list with optional q (0–120 characters), trimmed, literal case-insensitive substring of question text before pagination. SQLAlchemy binds the escaped LIKE pattern; owner predicate remains mandatory; embedded NUL rejected. Existing no-q API and stable sort unchanged. UI explicitly submits search, resets page to 1 and preserves applied filter on next/previous; no matches and clear are explicit. Writes reset filter to show newly saved definitions. Query case/accent semantics depend on database collation; no full-text index, search of option text, or new schema. Existing proxy access logging disabled; production logging/configuration remains gated.
+
+Acceptance: actual HTTP/PostgreSQL tests for owner boundary, case/whitespace, literal %, _, !, pagination, blank/no match/invalid length/NUL/anonymity; browser test for cross-page search, filter paging, no match and clear. Exact restricted-runtime Poll suite inventory increases 40 → 41; all 41 must pass without skips. Exact-head hosted builds required, physical device evidence pending. No migration/grant/flag change, no main/live/user-PC work. Production Security Gate NO-GO; F-03/F-05/F-06 open.

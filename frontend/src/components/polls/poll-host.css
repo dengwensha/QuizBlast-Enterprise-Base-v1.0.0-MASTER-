@@ -49,3 +49,7 @@
 .qb-poll-host__library{margin:0 0 12px}
 .qb-poll-host__library p{margin:0 0 7px;font-size:13px;color:var(--qb-text-secondary,#52647e)}
 .qb-poll-host__library button{padding:9px 12px;background:var(--qb-primary-50,#eff6ff);color:var(--qb-primary-700,#1e40af);border:1px solid var(--qb-primary-200,#bfdbfe);font-size:13px}
+
+/* POLL-A01-S04: explicit owner library search, independent of authoring form */
+.qb-poll-host__panel .qb-poll-host__search{border:0;margin:0 0 16px;padding:0}
+.qb-poll-host__search .qb-poll-host__actions button{padding:9px 12px;font-size:13px}
