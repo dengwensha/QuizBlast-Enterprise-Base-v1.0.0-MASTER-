@@ -271,3 +271,66 @@ test('POLL-A01-S03 library navigates beyond fifty definitions and recovers after
   expect(mutations).toEqual(['/api/polls']);
   expect(errors).toEqual([]);
 });
+
+test('POLL-A01-S05 copies an existing definition into a draft without changing the original', async ({ page }) => {
+  await page.addInitScript(() => {
+    const jwt = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+    localStorage.setItem('quizblast_user', JSON.stringify({ email: 'copy@example.test', token: 'test.' + jwt + '.sig' }));
+  });
+  const source = { id: 'a'.repeat(32), question: 'Kaynak anket', options: ['CAD', 'CAM'], revision: 1 };
+  const multiline = { id: 'b'.repeat(32), question: 'Çok satırlı anket', options: ['Birinci\nseçenek', 'İkinci'], revision: 1 };
+  const copyId = 'c'.repeat(32);
+  let saved;
+  const mutations = [];
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.route('**/api/**', async route => {
+    const req = route.request(), url = new URL(req.url());
+    const reply = (status, json) => route.fulfill({ status, json });
+    if (url.pathname === '/api/release-features') return reply(200, { poll_enabled: true });
+    if (!req.headers().authorization?.startsWith('Bearer test.')) return reply(401, {});
+    if (url.pathname === '/api/polls' && req.method() === 'GET')
+      return reply(200, { items: saved ? [saved, source, multiline] : [source, multiline], has_more: false });
+    mutations.push({ method: req.method(), path: url.pathname, body: req.postDataJSON() });
+    if (url.pathname === '/api/polls' && req.method() === 'POST') {
+      saved = { ...req.postDataJSON(), id: copyId, revision: 1 };
+      return reply(201, saved);
+    }
+    return reply(404, {});
+  });
+  await page.goto('http://localhost:5173/?poll-host=1');
+  const selector = page.getByRole('combobox', { name: 'Hazır anket' });
+  const copy = page.getByRole('button', { name: 'Yeni taslağa kopyala' });
+  const question = page.getByLabel('Soru', { exact: true });
+  const options = page.getByLabel(/Seçenekler/);
+  await expect(selector).toHaveValue(source.id);
+  await copy.click();
+  await expect(question).toHaveValue(source.question);
+  await expect(options).toHaveValue('CAD\nCAM');
+  await expect(page.getByRole('region', { name: 'Taslak önizleme' }).getByRole('listitem')).toHaveText(source.options);
+  await expect(page.getByText('Anket yeni taslağa aktarıldı. Orijinal anket ve sonuçları değişmez.')).toBeVisible();
+  expect(mutations).toEqual([]);
+  await question.fill('Kaydedilmemiş değişiklik');
+  page.once('dialog', dialog => dialog.dismiss());
+  await copy.click();
+  await expect(question).toHaveValue('Kaydedilmemiş değişiklik');
+  await selector.selectOption(multiline.id);
+  await copy.click();
+  await expect(page.getByText('Satır sonu içeren veya geçersiz kaynak anket bu taslak editörüne aktarılamıyor.')).toBeVisible();
+  await expect(question).toHaveValue('Kaydedilmemiş değişiklik');
+  await selector.selectOption(source.id);
+  page.once('dialog', dialog => dialog.accept());
+  await copy.click();
+  await expect(question).toHaveValue(source.question);
+  await question.fill('Yeni kopya');
+  await options.fill('CAD\nCAE');
+  await page.getByRole('button', { name: 'Anketi kaydet' }).click();
+  await expect(selector).toHaveValue(copyId);
+  await expect(page.getByRole('region', { name: 'Yayın öncesi önizleme' }).getByRole('listitem')).toHaveText(['CAD', 'CAE']);
+  await selector.selectOption(source.id);
+  const originalPreview = page.getByRole('region', { name: 'Yayın öncesi önizleme' });
+  await expect(originalPreview.getByText('Kaynak anket')).toBeVisible();
+  await expect(originalPreview.getByRole('listitem')).toHaveText(['CAD', 'CAM']);
+  expect(mutations).toEqual([{ method: 'POST', path: '/api/polls', body: { question: 'Yeni kopya', options: ['CAD', 'CAE'] } }]);
+  expect(errors).toEqual([]);
+});

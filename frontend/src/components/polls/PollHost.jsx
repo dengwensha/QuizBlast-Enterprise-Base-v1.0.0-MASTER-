@@ -88,6 +88,8 @@ export default function PollHost() {
   const listRequestRef = useRef(null);
   const [question, setQuestion] = useState('');
   const [optionText, setOptionText] = useState('Evet\nHayır');
+  const [draftDirty, setDraftDirty] = useState(false);
+  const [draftNotice, setDraftNotice] = useState('');
   const [session, setSession] = useState(null);
   const [results, setResults] = useState(null);
   const [error, setError] = useState('');
@@ -164,6 +166,7 @@ export default function PollHost() {
   useEffect(() => {
     selectSession(null); setPolls([]); setSelectedId(''); setError(''); setView('live');
     setPollPage({ offset: 0, hasMore: false, query: '' }); setSearchText(''); setLibraryLoading(false); setLibraryError('');
+    setQuestion(''); setOptionText('Evet\nHayır'); setDraftDirty(false); setDraftNotice('');
     if (!user?.token) { setLoading(false); return; }
     setLoading(true);
     let cancelled = false;
@@ -205,6 +208,23 @@ export default function PollHost() {
     try { await work(); } catch (reason) { if (ownerRef.current === user.token) setError(describe(reason)); }
     finally { busyRef.current = false; setBusy(false); }
   }
+  function copySelectedPoll() {
+    if (busyRef.current || listRequestRef.current || ownerRef.current !== user?.token || !selectedPoll) return;
+    const { question: sourceQuestion, options } = selectedPoll;
+    // The current editor is line-based. Do not silently split a source option or
+    // lose a line break from a source question when copying a valid imported poll.
+    if (typeof sourceQuestion !== 'string' || !Array.isArray(options)
+      || options.some(option => typeof option !== 'string' || /[\r\n]/.test(option))
+      || /[\r\n]/.test(sourceQuestion)) {
+      setDraftNotice('Satır sonu içeren veya geçersiz kaynak anket bu taslak editörüne aktarılamıyor.');
+      return;
+    }
+    if (draftDirty && !window.confirm('Kaydedilmemiş taslak değiştirilsin mi?')) return;
+    setQuestion(sourceQuestion);
+    setOptionText(options.join('\n'));
+    setDraftDirty(true);
+    setDraftNotice('Anket yeni taslağa aktarıldı. Orijinal anket ve sonuçları değişmez.');
+  }
   async function createPoll(event) {
     event.preventDefault();
     const draft = validateDraft(question, optionText);
@@ -212,7 +232,7 @@ export default function PollHost() {
     await action(async () => {
       const poll = await request('/polls', user.token, 'POST', { question: draft.question, options: draft.options });
       if (ownerRef.current !== user.token) return;
-      setQuestion(''); setSearchText('');
+      setQuestion(''); setSearchText(''); setDraftDirty(false); setDraftNotice('');
       // A successful save is not undone by a failed refresh; report it separately.
       try { await loadPollPage(0, poll.id); }
       catch {
@@ -321,19 +341,26 @@ export default function PollHost() {
         </p>}
         {selectedPoll && Array.isArray(selectedPoll.options) && <PollPreview title="Yayın öncesi önizleme"
           question={selectedPoll.question} options={selectedPoll.options} />}
-        <button type="button" disabled={!selectedId || busy || libraryLoading || session?.status === 'open'}
-          onClick={openSession}>Yeni anket oturumu aç</button>
+        <div className="qb-poll-host__actions">
+          <button type="button" disabled={!selectedId || busy || libraryLoading || session?.status === 'open'}
+            onClick={openSession}>Yeni anket oturumu aç</button>
+          <button type="button" disabled={!selectedPoll || busy || libraryLoading}
+            onClick={copySelectedPoll}>Yeni taslağa kopyala</button>
+        </div>
         <form onSubmit={createPoll}>
           <h3>Yeni anket oluştur</h3>
           <label>Soru
-            <input value={question} maxLength={500} onChange={e => setQuestion(e.target.value)} required />
+            <input value={question} maxLength={500} disabled={busy}
+              onChange={e => { setQuestion(e.target.value); setDraftDirty(true); }} required />
           </label>
           <label>Seçenekler (her satıra bir seçenek, 2–6)
-            <textarea rows={5} value={optionText} onChange={e => setOptionText(e.target.value)} required />
+            <textarea rows={5} value={optionText} disabled={busy}
+              onChange={e => { setOptionText(e.target.value); setDraftDirty(true); }} required />
           </label>
           <p className="qb-poll-host__hint" aria-live="polite">
             {draft.options.length} seçenek · Her seçenek en fazla 160 karakter
           </p>
+          {draftNotice && <p role="status">{draftNotice}</p>}
           {question.trim() && draft.error && <p className="qb-poll-host__error" role="status">{draft.error}</p>}
           {!draft.error && <PollPreview title="Taslak önizleme" question={draft.question} options={draft.options} />}
           <button disabled={busy || libraryLoading || Boolean(draft.error)} type="submit">Anketi kaydet</button>

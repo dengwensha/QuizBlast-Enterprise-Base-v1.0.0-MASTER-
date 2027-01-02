@@ -1,0 +1,7 @@
+# QB-POLL-01-A01-S05 — Copy an existing poll into an editable draft
+
+Date: 2027-01-02 Europe/Istanbul. Start/Reviewed: 6c6552ff9a4edba7deac775100369d6dcda1535c. S04 exact-head Migration 53259312252 and Production Build 53259312270 SUCCESS (job 164934441754, Host browser step 46 PASS).
+
+BUILD JUSTIFIED: saved definitions may be reused for future sessions, but adapting a question/options previously required manual re-entry. Existing POST /polls creates a new independent ID and does not modify the selected original; reuse this contract. Copy selected owner definition into the existing editable form without an API write; explicit save creates a new definition. Confirm replacement of unsaved changes. Clear draft on credential change; disable draft editing during host actions to prevent accidental loss after save. The current form is line-based: copying a source question or option containing CR/LF fails visibly without alteration rather than silently splitting or losing text. Multi-line option editing is deferred.
+
+Acceptance: copy populates form and preview without write; cancel protects unsaved draft, confirm replaces; unsupported source preserves draft; explicit save issues only POST /polls with edited values, returns new ID, original definition remains visible and unchanged. Existing tests retained; exact-head hosted Migration/Production Build and Host Playwright required. Physical verification pending. No backend/schema/grant/flag change, no user-PC/main/live work. Production Security Gate NO-GO; F-03/F-05/F-06 open.
