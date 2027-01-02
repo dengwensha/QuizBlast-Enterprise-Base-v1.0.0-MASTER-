@@ -2,7 +2,7 @@ import React from 'react';
 
 export default function PollResultSummary({ result, prefix = 'poll' }) {
   return <>
-    <h3>{result.question}</h3>
+    <h3 className="qb-poll-host__result-question">{result.question}</h3>
     <div className="qb-poll-host__metrics">
       <div><strong data-testid={prefix + '-total-votes'}>{result.total_votes}</strong><small>Geçerli oy</small></div>
       <div><strong data-testid={prefix + '-registered'}>{result.registered_participants}</strong><small>Kayıtlı katılımcı</small></div>

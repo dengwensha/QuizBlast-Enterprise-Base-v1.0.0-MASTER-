@@ -146,7 +146,7 @@ test('POLL-A01-S01 history recovers prior closed results without changing live c
   const makeResult = (id, status, question, votes, registered) => ({
     session_id: id, status, question, definition_revision: 1, total_votes: votes,
     registered_participants: registered, response_rate_percent: registered ? votes * 100 / registered : 0,
-    options: [{ index: 0, label: 'Evet', votes, percent: votes ? 100 : 0 },
+    options: [{ index: 0, label: 'Evet\nKatılıyorum', votes, percent: votes ? 100 : 0 },
       { index: 1, label: 'Hayır', votes: 0, percent: 0 }],
   });
   const item = id => ({ session_id: id, status: 'closed', definition_revision: 1, created_at: '2026-12-12T12:00:00Z' });
@@ -163,11 +163,11 @@ test('POLL-A01-S01 history recovers prior closed results without changing live c
         : { items: [item(oldId), item(emptyId)], has_more: true });
     }
     if (path === '/api/poll-sessions/' + liveId + '/results')
-      return respond(200, makeResult(liveId, 'open', 'Live question', 5, 5));
+      return respond(200, makeResult(liveId, 'open', 'Live question\nDetails', 5, 5));
     if (path === '/api/poll-sessions/' + oldId + '/results') {
       started();
       await gate;
-      return respond(200, makeResult(oldId, 'closed', 'Old question', 2, 2)).catch(() => {});
+      return respond(200, makeResult(oldId, 'closed', 'Old question\nDetails', 2, 2)).catch(() => {});
     }
     if (path === '/api/poll-sessions/' + emptyId + '/results')
       return respond(200, makeResult(emptyId, 'closed', 'Empty closed question', 0, 0));
@@ -176,6 +176,12 @@ test('POLL-A01-S01 history recovers prior closed results without changing live c
   try {
     await page.goto('http://localhost:5173/?poll-host=1');
     await expect(page.getByTestId('poll-total-votes')).toHaveText('5');
+    const liveQuestion = page.locator('.qb-poll-host__result-question');
+    await expect(liveQuestion).toHaveCSS('white-space', 'pre-wrap');
+    expect(await liveQuestion.textContent()).toBe('Live question\nDetails');
+    const liveOption = page.locator('.qb-poll-host__bars .qb-poll-host__row>span').first();
+    await expect(liveOption).toHaveCSS('white-space', 'pre-wrap');
+    expect(await liveOption.textContent()).toBe('Evet\nKatılıyorum');
     await page.getByRole('button', { name: 'Sonuç değerlendirme' }).click();
     await expect(page.getByRole('heading', { name: 'Geçmiş anket sonuçları' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Anketi kapat' })).toHaveCount(0);
@@ -192,6 +198,12 @@ test('POLL-A01-S01 history recovers prior closed results without changing live c
     await page.getByRole('group', { name: 'Oturum sayfaları' }).getByRole('button', { name: 'Sonraki' }).click();
     await page.getByTestId('poll-history-session-' + oldId).click();
     await expect(page.getByTestId('poll-history-total-votes')).toHaveText('2');
+    const historyQuestion = page.locator('.qb-poll-host__result-question');
+    await expect(historyQuestion).toHaveCSS('white-space', 'pre-wrap');
+    expect(await historyQuestion.textContent()).toBe('Old question\nDetails');
+    const historyOption = page.locator('.qb-poll-host__bars .qb-poll-host__row>span').first();
+    await expect(historyOption).toHaveCSS('white-space', 'pre-wrap');
+    expect(await historyOption.textContent()).toBe('Evet\nKatılıyorum');
     await page.getByRole('button', { name: 'Anket oluşturma ve yayın' }).click();
     await expect(page.getByTestId('poll-total-votes')).toHaveText('5');
     await expect(page.getByRole('button', { name: 'Anketi kapat' })).toBeVisible();

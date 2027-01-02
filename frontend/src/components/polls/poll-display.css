@@ -18,3 +18,7 @@
 .qb-poll-display [role=alert]{color:#9f1239;background:#fff1f2;border:1px solid #edb8bc;border-radius:12px;padding:14px;overflow-wrap:anywhere}
 @media(max-width:600px){.qb-poll-display{padding:12px}.qb-poll-display__option{border-radius:14px}.qb-poll-display__label strong{white-space:normal}.qb-poll-display__status{max-width:100%;overflow-wrap:anywhere}}
 @media(prefers-reduced-motion:reduce){.qb-poll-display__track>div{transition:none}}
+
+/* POLL-A01-S07: same authored text on the read-only display. */
+.qb-poll-display h1,.qb-poll-display__label>span{white-space:pre-wrap;overflow-wrap:anywhere}
+.qb-poll-display__label>span{min-width:0;max-width:100%}

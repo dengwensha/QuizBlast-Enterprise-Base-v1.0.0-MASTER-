@@ -62,3 +62,6 @@
 .qb-poll-host__option-row .qb-poll-host__actions{gap:6px}
 .qb-poll-host__option-row button{background:var(--qb-primary-50,#eff6ff);color:var(--qb-primary-700,#1e40af);border:1px solid var(--qb-primary-200,#bfdbfe);padding:8px 10px;font-size:13px}
 .qb-poll-host__preview p,.qb-poll-host__preview li{white-space:pre-wrap}
+
+/* POLL-A01-S07: preserve multiline owner live and historical result labels. */
+.qb-poll-host__result-question,.qb-poll-host__bars .qb-poll-host__row>span{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}

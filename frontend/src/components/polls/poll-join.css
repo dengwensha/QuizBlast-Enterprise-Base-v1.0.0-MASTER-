@@ -16,3 +16,9 @@
 .qb-poll-error{padding:12px;border:1px solid #edb8bc;border-radius:12px;background:#fff1f2;color:#9f1239;overflow-wrap:anywhere}
 @media(max-width:420px){.qb-poll-card{border-radius:20px;padding:20px}.qb-poll-choice{padding:12px}}
 @media(max-height:480px){.qb-poll-page{place-items:start center}}
+
+/* POLL-A01-S07: preserve authored line breaks, including the vote receipt. */
+.qb-poll-page{grid-template-columns:minmax(0,1fr)}
+.qb-poll-card,.qb-poll-options{min-width:0}
+.qb-poll-options{grid-template-columns:minmax(0,1fr)}
+.qb-poll-card h1,.qb-poll-choice span,.qb-poll-confirmation p{white-space:pre-wrap;overflow-wrap:anywhere}

@@ -3,6 +3,8 @@ import { test, expect } from '@playwright/test';
 test('POLL-01B-03 mobile join, double vote and F5 preserve identity', async ({ browser }) => {
   const invite = 'a'.repeat(43);
   const sessionId = 'b'.repeat(32);
+  const question = 'Which topic?\nChoose one.';
+  const options = ['CAD', 'CAM\nAdvanced', 'X'.repeat(160)];
   const issued = new Map();
   const votes = new Map();
   const joins = [];
@@ -19,7 +21,7 @@ test('POLL-01B-03 mobile join, double vote and F5 preserve identity', async ({ b
     const credential = request.headers().authorization?.slice(7);
     const reply = (status, json) => route.fulfill({ status, json });
     if (path === '/api/poll-invites/' + invite && request.method() === 'GET')
-      return reply(200, { session_id: sessionId, question: 'Which topic?', options: ['CAD', 'CAM', 'AI'], status: 'open' });
+      return reply(200, { session_id: sessionId, question, options, status: 'open' });
     if (path === '/api/poll-invites/' + invite + '/join') {
       const key = payload.join_key;
       joins.push(key);
@@ -41,17 +43,31 @@ test('POLL-01B-03 mobile join, double vote and F5 preserve identity', async ({ b
   });
   try {
     await page.goto('http://localhost:5173/?poll=' + invite);
-    await expect(page.getByRole('heading', { name: 'Which topic?' })).toBeVisible();
+    const heading = page.getByRole('heading', { name: /Which topic\?/ });
+    await expect(heading).toBeVisible();
+    await expect(heading).toHaveCSS('white-space', 'pre-wrap');
+    expect(await heading.textContent()).toBe(question);
+    const labels = page.locator('.qb-poll-choice span');
+    await expect(labels.nth(1)).toHaveCSS('white-space', 'pre-wrap');
+    expect(await labels.nth(1).textContent()).toBe(options[1]);
+    await expect(labels.nth(2)).toHaveCSS('overflow-wrap', 'anywhere');
+    expect(await labels.nth(2).textContent()).toBe(options[2]);
+    await page.setViewportSize({ width: 320, height: 720 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     expect(joins.length).toBeGreaterThanOrEqual(1);
     expect(new Set(joins).size).toBe(1);
-    await page.getByRole('radio', { name: 'CAM' }).check();
+    await page.getByRole('radio', { name: 'CAM Advanced', exact: true }).check();
     await page.getByRole('button', { name: 'Oyumu gönder' }).dblclick();
     await expect(page.getByText('Oyunuz kaydedildi.')).toBeVisible();
     expect(votes.size).toBe(1);
+    expect(votes.get('t'.repeat(43)).option_index).toBe(1);
     const identityBefore = await page.evaluate(invite => JSON.parse(localStorage.getItem('qb_poll_join_' + invite)).participant_id, invite);
     await page.reload();
     await expect(page.getByText('Oyunuz kaydedildi.')).toBeVisible();
-    await expect(page.getByText('Seçiminiz: CAM')).toBeVisible();
+    const receipt = page.locator('.qb-poll-confirmation p');
+    await expect(receipt).toHaveText('Seçiminiz: CAM Advanced');
+    await expect(receipt).toHaveCSS('white-space', 'pre-wrap');
+    expect(await receipt.textContent()).toBe('Seçiminiz: ' + options[1]);
     await expect(page.getByRole('button', { name: 'Oyumu gönder' })).toHaveCount(0);
     expect(await page.evaluate(invite => JSON.parse(localStorage.getItem('qb_poll_join_' + invite)).participant_id, invite)).toBe(identityBefore);
     expect(new Set(joins).size).toBe(1);
