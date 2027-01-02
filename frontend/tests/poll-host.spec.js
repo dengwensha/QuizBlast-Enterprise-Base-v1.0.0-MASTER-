@@ -395,7 +395,7 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
     [aId]: result(aId, 8, 3, 1),
     [bId]: result(bId, 10, 2, 6),
     [zeroId]: result(zeroId, 0, 0, 0),
-    [zeroChoiceId]: result(zeroChoiceId, 8, 4, 0),
+    [zeroChoiceId]: result(zeroChoiceId, 32, 1, 0),
     [mismatchId]: result(mismatchId, 8, 4, 4, 2),
     [sameRevisionMismatchId]: result(sameRevisionMismatchId, 8, 4, 4, 1, ['CAD', 'Other']),
   };
@@ -419,7 +419,7 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
     if (path === '/api/poll-sessions/' + id + '/results' && fixtures[id]) return reply(200, fixtures[id]);
     if (path === '/api/poll-sessions/' + id + '/export' && fixtures[id]) {
       const format = url.searchParams.get('format');
-      exports.push({ id, format });
+      exports.push({ id, format, compareTo: url.searchParams.get('compare_to') });
       if (failExport) { failExport = false; return reply(503, {}); }
       return route.fulfill({ status: 200, body: 'synthetic report bytes', contentType: format === 'xlsx'
         ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8' });
@@ -465,8 +465,19 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
     expect(await download.failure()).toBeNull();
     await expect(report.getByRole('status')).toHaveText('İndirme başlatıldı.');
   }
-  expect(exports).toEqual([{ id: bId, format: 'csv' }, { id: bId, format: 'csv' }, { id: bId, format: 'xlsx' }]);
+  expect(exports).toEqual([{ id: bId, format: 'csv', compareTo: null },
+    { id: bId, format: 'csv', compareTo: null }, { id: bId, format: 'xlsx', compareTo: null }]);
+  const comparisonReport = comparison.getByRole('region', { name: 'Karşılaştırma raporu' });
+  for (const [format, button] of [['csv', 'CSV indir'], ['xlsx', 'Excel indir']]) {
+    const [download] = await Promise.all([page.waitForEvent('download'), comparisonReport.getByRole('button', { name: button }).click()]);
+    expect(download.suggestedFilename()).toBe('quizblast-poll-comparison-' + aId + '-' + bId + '.' + format);
+    expect(await download.failure()).toBeNull();
+  }
+  expect(exports.slice(-2)).toEqual([{ id: aId, format: 'csv', compareTo: bId },
+    { id: aId, format: 'xlsx', compareTo: bId }]);
   await page.getByTestId('poll-history-session-' + zeroChoiceId).click();
+  await expect(cells('Yanıt oranı')).toHaveText(['%50', '%3,13', '−46,88 yp']);
+  await expect(meter('Yanıt oranı', 'Seçili B')).toHaveAttribute('aria-valuenow', '3.13');
   await expect(meter('Seçenek: CAD', 'Seçili B')).toHaveAttribute('aria-valuenow', '100');
   await expect(meter('Seçenek: CAM', 'Seçili B')).toHaveAttribute('aria-valuenow', '0');
   expect(await meter('Seçenek: CAM', 'Seçili B').locator('div').evaluate(el => el.style.width)).toBe('0%');
@@ -480,6 +491,7 @@ test('POLL-A02-S08 compares compatible closed sessions across pages without inve
   await expect(comparison.getByRole('alert')).toContainText('karşılaştırma yapılmadı');
   await expect(table).toHaveCount(0);
   await expect(chart).toHaveCount(0);
+  await expect(comparisonReport).toHaveCount(0);
   await page.getByTestId('poll-history-session-' + sameRevisionMismatchId).click();
   await expect(page.getByRole('progressbar', { name: 'Other', exact: true })).toBeVisible();
   await expect(comparison.getByRole('alert')).toContainText('karşılaştırma yapılmadı');

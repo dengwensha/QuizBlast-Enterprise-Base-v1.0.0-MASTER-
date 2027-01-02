@@ -60,14 +60,24 @@ function dateLabel(value) {
 }
 
 const numberLabel = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 2 });
-const rate = (part, total) => total > 0 ? part * 100 / total : null;
+// Exact ratios with half-away-from-zero rounding, matching comparison reports.
+function roundedPercent(numerator, denominator) {
+  if (denominator === 0n) return null;
+  const magnitude = numerator < 0n ? -numerator : numerator;
+  const rounded = (magnitude * 20000n + denominator) / (2n * denominator);
+  return Number(numerator < 0n ? -rounded : rounded) / 100;
+}
+const rate = (part, total) => roundedPercent(BigInt(part), BigInt(total));
+function rateDifference(aPart, aTotal, bPart, bTotal) {
+  const aDen = BigInt(aTotal), bDen = BigInt(bTotal);
+  return roundedPercent(BigInt(bPart) * aDen - BigInt(aPart) * bDen, aDen * bDen);
+}
 const percentLabel = value => value === null ? '—' : '%' + numberLabel.format(value);
 function signedLabel(value, suffix = '') {
   if (value === null) return '—';
-  const rounded = Math.round(Math.abs(value) * 100) / 100;
+  const rounded = Math.abs(value);
   return (rounded === 0 ? '' : value > 0 ? '+' : '−') + numberLabel.format(rounded) + suffix;
 }
-const difference = (a, b) => a === null || b === null ? null : b - a;
 
 // Do not compare inconsistent counts, mismatched definitions or open sessions.
 function comparableAggregate(result) {
@@ -126,7 +136,7 @@ function ComparisonChart({ a, b, responseA, responseB }) {
   </section>;
 }
 
-function SessionComparison({ baseline, current, onClear }) {
+function SessionComparison({ baseline, current, onClear, token }) {
   const a = baseline.result;
   const b = current?.result;
   const sameSession = b?.session_id === a.session_id;
@@ -142,6 +152,7 @@ function SessionComparison({ baseline, current, onClear }) {
       : <>
         <p>Seçili B: {sessionLabel(current.session)} · Sürüm {b.definition_revision}</p>
         <p className="qb-poll-host__hint">Fark = B − A. yp: yüzde puan. Seçenek yüzdeleri geçerli oylar üzerinden, yanıt oranı kayıtlı katılımcılar üzerinden hesaplanır. Payda sıfırsa oran gösterilmez.</p>
+        <PollExport key={a.session_id + ':' + b.session_id} token={token} sessionId={a.session_id} compareTo={b.session_id} />
         <ComparisonChart a={a} b={b} responseA={responseA} responseB={responseB} />
         <div className="qb-poll-history__table-wrap">
           <table>
@@ -150,7 +161,7 @@ function SessionComparison({ baseline, current, onClear }) {
             <tbody>
               <tr><th scope="row">Geçerli oy</th><td>{a.total_votes}</td><td>{b.total_votes}</td><td>{signedLabel(b.total_votes - a.total_votes)}</td></tr>
               <tr><th scope="row">Kayıtlı katılımcı</th><td>{a.registered_participants}</td><td>{b.registered_participants}</td><td>{signedLabel(b.registered_participants - a.registered_participants)}</td></tr>
-              <tr><th scope="row">Yanıt oranı</th><td>{percentLabel(responseA)}</td><td>{percentLabel(responseB)}</td><td>{signedLabel(difference(responseA, responseB), ' yp')}</td></tr>
+              <tr><th scope="row">Yanıt oranı</th><td>{percentLabel(responseA)}</td><td>{percentLabel(responseB)}</td><td>{signedLabel(rateDifference(a.total_votes, a.registered_participants, b.total_votes, b.registered_participants), ' yp')}</td></tr>
               {a.options.map((option, index) => {
                 const other = b.options[index];
                 const shareA = rate(option.votes, a.total_votes);
@@ -158,7 +169,7 @@ function SessionComparison({ baseline, current, onClear }) {
                 return <tr key={option.index}><th scope="row">{option.label}</th>
                   <td>{option.votes} oy · {percentLabel(shareA)}</td>
                   <td>{other.votes} oy · {percentLabel(shareB)}</td>
-                  <td>{signedLabel(difference(shareA, shareB), ' yp')}</td></tr>;
+                  <td>{signedLabel(rateDifference(option.votes, a.total_votes, other.votes, b.total_votes), ' yp')}</td></tr>;
               })}
             </tbody>
           </table>
@@ -167,20 +178,23 @@ function SessionComparison({ baseline, current, onClear }) {
   </section>;
 }
 
-function PollExport({ token, sessionId }) {
+function PollExport({ token, sessionId, compareTo = '' }) {
   const active = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   useEffect(() => () => { active.current?.abort(); active.current = null; }, []);
   async function download(format) {
-    if (!token || !SESSION_ID.test(sessionId) || active.current) return;
+    if (!token || !SESSION_ID.test(sessionId) || active.current
+      || (compareTo && (!SESSION_ID.test(compareTo) || compareTo === sessionId))) return;
     const controller = new AbortController();
     active.current = controller;
     const isCurrent = () => active.current === controller && !controller.signal.aborted;
     setBusy(true); setError(''); setFeedback('');
     try {
-      const response = await fetch(API + '/poll-sessions/' + sessionId + '/export?format=' + format, {
+      const path = '/poll-sessions/' + sessionId + '/export?format=' + format
+        + (compareTo ? '&compare_to=' + encodeURIComponent(compareTo) : '');
+      const response = await fetch(API + path, {
         headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal: controller.signal,
       });
       const media = format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv';
@@ -192,7 +206,9 @@ function PollExport({ token, sessionId }) {
       try {
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'quizblast-poll-' + sessionId + '.' + format;
+        link.download = compareTo
+          ? 'quizblast-poll-comparison-' + sessionId + '-' + compareTo + '.' + format
+          : 'quizblast-poll-' + sessionId + '.' + format;
         document.body.appendChild(link);
         try { link.click(); } finally { link.remove(); }
         setFeedback('İndirme başlatıldı.');
@@ -205,8 +221,9 @@ function PollExport({ token, sessionId }) {
       if (isCurrent()) { active.current = null; setBusy(false); }
     }
   }
-  return <section aria-label="Oturum raporu">
-    <h4>Oturum raporu</h4>
+  const title = compareTo ? 'Karşılaştırma raporu' : 'Oturum raporu';
+  return <section aria-label={title}>
+    <h4>{title}</h4>
     <div className="qb-poll-host__actions">
       <button type="button" disabled={busy} onClick={() => download('csv')}>CSV indir</button>
       <button type="button" disabled={busy} onClick={() => download('xlsx')}>Excel indir</button>
@@ -285,6 +302,6 @@ export default function PollHistory({ token }) {
           <button type="button" onClick={() => setBaseline({ pollId, ...current })}>Referans A olarak seç</button>}
       </> : result.data && <p role="alert">Seçilen tamamlanmış oturumun sonucu doğrulanamadı.</p>}
     </div>}
-    {reference && <SessionComparison baseline={reference} current={current} onClear={() => setBaseline(null)} />}
+    {reference && <SessionComparison baseline={reference} current={current} token={token} onClear={() => setBaseline(null)} />}
   </section>;
 }

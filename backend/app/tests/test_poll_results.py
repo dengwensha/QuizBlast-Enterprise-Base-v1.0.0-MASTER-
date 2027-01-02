@@ -315,6 +315,118 @@ class PollResultsAcceptance(unittest.TestCase):
         self.assertIsNone(empty_book.active['L2'].value)
         empty_book.close()
 
+    def test_comparison_export_requires_two_compatible_owned_closed_sessions(self):
+        from app.services.poll_export import rounded_percent, percent_delta
+        self.assertEqual(rounded_percent(1, 32), 3.13)
+        self.assertEqual(percent_delta(1, 32, 0, 32), -3.13)
+        owner = self.tokens[self.email]
+        foreign = self.tokens[self.foreign]
+        question = '=1+1'
+        options = ['=CAD', '+CAM']
+        status, poll = self.req('POST', '/polls', {'question': question, 'options': options}, owner)
+        self.assertEqual(status, 201)
+
+        def create_session(poll_id, token=owner):
+            status, session = self.req('POST', '/polls/' + poll_id + '/sessions', token=token)
+            self.assertEqual(status, 201)
+            return session
+
+        def close(session, token=owner):
+            self.assertEqual(self.req('POST', '/poll-sessions/' + session['session_id'] + '/close', token=token)[0], 200)
+
+        a = create_session(poll['id'])
+        b = create_session(poll['id'])
+        a_voters = [self.join(a) for _ in range(3)]
+        b_voters = [self.join(b) for _ in range(4)]
+        for session, voters, choices in ((a, a_voters, (0, 1)), (b, b_voters, (0, 1, 1))):
+            for voter, choice in zip(voters, choices):
+                self.assertEqual(self.req('POST', '/poll-sessions/' + session['session_id'] + '/votes',
+                                          {'option_index': choice}, voter)[0], 200)
+        close(a)
+        stem = '/poll-sessions/' + a['session_id'] + '/export'
+        def comparison_path(b_id, fmt='csv'):
+            return stem + '?format=' + fmt + '&compare_to=' + b_id
+
+        self.assertEqual(self.req('GET', comparison_path(b['session_id']), token=owner)[0], 409)
+        close(b)
+        for token in (None, a_voters[0], a['display_key'], a['invite']):
+            self.assertEqual(self.req('GET', comparison_path(b['session_id']), token=token)[0], 401)
+        self.assertEqual(self.req('GET', comparison_path(b['session_id']), token=foreign)[0], 404)
+        self.assertEqual(self.req('GET', comparison_path(a['session_id']), token=owner)[0], 409)
+        self.assertEqual(self.req('GET', comparison_path(uuid4().hex), token=owner)[0], 404)
+        self.assertEqual(self.req('GET', comparison_path('invalid'), token=owner)[0], 422)
+        # Identical text is insufficient: two different definitions are not comparable.
+        status, other_poll = self.req('POST', '/polls', {'question': question, 'options': options}, owner)
+        self.assertEqual(status, 201)
+        other = create_session(other_poll['id'])
+        close(other)
+        self.assertEqual(self.req('GET', comparison_path(other['session_id']), token=owner)[0], 409)
+        status, foreign_poll = self.req('POST', '/polls', {'question': question, 'options': options}, foreign)
+        self.assertEqual(status, 201)
+        foreign_session = create_session(foreign_poll['id'], foreign)
+        close(foreign_session, foreign)
+        self.assertEqual(self.req('GET', comparison_path(foreign_session['session_id']), token=owner)[0], 404)
+
+        def download(b_id, fmt):
+            request = Request(self.address + comparison_path(b_id, fmt),
+                              headers={'Authorization': 'Bearer ' + owner})
+            with urlopen(request, timeout=10) as response:
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                self.assertEqual(response.headers['Content-Disposition'],
+                    f'attachment; filename="quizblast-poll-comparison-{a["session_id"]}-{b_id}.{fmt}"')
+                self.assertEqual(response.headers.get_content_type(), 'text/csv' if fmt == 'csv'
+                    else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                return response.read()
+
+        data = download(b['session_id'], 'csv')
+        rows = list(csv.DictReader(io.StringIO(data.decode('utf-8-sig'))))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows[0]), 23)
+        first, second = rows
+        self.assertEqual(first['session_a_id'], a['session_id'])
+        self.assertEqual(first['session_b_id'], b['session_id'])
+        self.assertEqual(first['question'], "'" + question)
+        self.assertEqual([row['option_label'] for row in rows], ["'" + label for label in options])
+        self.assertEqual([int(first[k]) for k in ('registered_a', 'registered_b', 'registered_delta_b_minus_a')], [3, 4, 1])
+        self.assertEqual([int(first[k]) for k in ('total_votes_a', 'total_votes_b', 'total_votes_delta_b_minus_a')], [2, 3, 1])
+        self.assertEqual([float(first[k]) for k in ('response_rate_a_percent', 'response_rate_b_percent', 'response_rate_delta_pp')], [66.67, 75.0, 8.33])
+        self.assertEqual([float(first[k]) for k in ('option_share_a_percent', 'option_share_b_percent', 'option_share_delta_pp')], [50.0, 33.33, -16.67])
+        self.assertEqual(float(second['option_share_delta_pp']), 16.67)
+        self.assertNotIn(a['invite'].encode(), data)
+        self.assertNotIn(b_voters[0].encode(), data)
+        reversed_path = '/poll-sessions/' + b['session_id'] + '/export?compare_to=' + a['session_id']
+        with urlopen(Request(self.address + reversed_path, headers={'Authorization': 'Bearer ' + owner}), timeout=10) as response:
+            swapped = list(csv.DictReader(io.StringIO(response.read().decode('utf-8-sig'))))
+        self.assertEqual(float(swapped[0]['response_rate_delta_pp']), -8.33)
+        self.assertEqual(float(swapped[0]['option_share_delta_pp']), 16.67)
+        book = load_workbook(io.BytesIO(download(b['session_id'], 'xlsx')), data_only=False)
+        sheet = book.active
+        self.assertEqual(sheet.title, 'Poll comparison')
+        self.assertEqual((sheet.max_row, sheet.max_column), (3, 23))
+        self.assertEqual(sheet['F2'].value, question)
+        self.assertEqual(sheet['Q2'].value, options[0])
+        self.assertEqual(sheet['F2'].data_type, 's')
+        self.assertEqual(sheet['Q2'].data_type, 's')
+        self.assertEqual(sheet['O2'].value, 8.33)
+        self.assertEqual(sheet['W2'].value, -16.67)
+        self.assertFalse(any(cell.data_type == 'f' for row in sheet.iter_rows() for cell in row))
+        book.close()
+
+        empty = create_session(poll['id'])
+        close(empty)
+        rows = list(csv.DictReader(io.StringIO(download(empty['session_id'], 'csv').decode('utf-8-sig'))))
+        for row in rows:
+            self.assertEqual(row['response_rate_b_percent'], '')
+            self.assertEqual(row['response_rate_delta_pp'], '')
+            self.assertEqual(row['option_share_b_percent'], '')
+            self.assertEqual(row['option_share_delta_pp'], '')
+        empty_book = load_workbook(io.BytesIO(download(empty['session_id'], 'xlsx')))
+        self.assertIsNone(empty_book.active['N2'].value)
+        self.assertIsNone(empty_book.active['O2'].value)
+        self.assertIsNone(empty_book.active['V2'].value)
+        self.assertIsNone(empty_book.active['W2'].value)
+        empty_book.close()
+
     def test_parallel_votes_stable_aggregate_and_closed_snapshot(self):
         session = self.new_session()
         tokens = [self.join(session) for _ in range(8)]

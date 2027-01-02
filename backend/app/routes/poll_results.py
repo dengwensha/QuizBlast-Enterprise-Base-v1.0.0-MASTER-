@@ -9,7 +9,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import func
 from app.services.poll_export import (
-    CSV_MEDIA, XLSX_MEDIA, PollExportError, report_rows, render_csv, render_xlsx,
+    CSV_MEDIA, XLSX_MEDIA, COMPARISON_HEADERS, PollExportError,
+    report_rows, comparison_rows, render_csv, render_xlsx,
 )
 
 
@@ -86,28 +87,51 @@ def create_poll_results_router(session_factory, User, PollDefinition,
 
     @router.get('/poll-sessions/{session_id}/export')
     def export_results(session_id: UUID, format: Literal['csv', 'xlsx'] = Query('csv'),
-                       owner_id: int = Depends(owner)):
+                       compare_to: UUID | None = Query(None), owner_id: int = Depends(owner)):
+        other_result = other_created_at = None
         with session_factory() as db:
-            session = db.query(PollSession).filter_by(
-                id=session_id.hex).with_for_update(read=True).first()
-            if session is None:
+            ids = {session_id.hex}
+            if compare_to is not None:
+                ids.add(compare_to.hex)
+            # Lock in stable ID order regardless of requested A/B order.
+            sessions = {row.id: row for row in db.query(PollSession).filter(
+                PollSession.id.in_(ids)).order_by(PollSession.id).with_for_update(read=True).all()}
+            if len(sessions) != len(ids):
                 raise HTTPException(404, detail='poll_session_not_found')
-            definition = db.query(PollDefinition).filter_by(
-                id=session.poll_id, owner_id=owner_id).first()
-            if definition is None:
-                raise HTTPException(404, detail='poll_session_not_found')
-            if session.status != 'closed':
+            definitions = {}
+            for sid, row in sessions.items():
+                definition = db.query(PollDefinition).filter_by(
+                    id=row.poll_id, owner_id=owner_id).first()
+                if definition is None:
+                    raise HTTPException(404, detail='poll_session_not_found')
+                definitions[sid] = definition
+            if any(row.status != 'closed' for row in sessions.values()):
                 raise HTTPException(409, detail='poll_export_requires_closed_session')
-            result = aggregate(db, session, definition)
+            session = sessions[session_id.hex]
+            if compare_to is not None:
+                other = sessions[compare_to.hex]
+                if (session.id == other.id or session.poll_id != other.poll_id
+                        or session.definition_revision != other.definition_revision):
+                    raise HTTPException(409, detail='poll_export_incompatible_sessions')
+                other_result = aggregate(db, other, definitions[other.id])
+                other_created_at = other.created_at
+            result = aggregate(db, session, definitions[session.id])
             created_at = session.created_at
         try:
-            rows = report_rows(result, created_at)
-            body = render_xlsx(rows) if format == 'xlsx' else render_csv(rows)
+            if other_result is None:
+                rows = report_rows(result, created_at)
+                body = render_xlsx(rows) if format == 'xlsx' else render_csv(rows)
+                filename = f'quizblast-poll-{session_id.hex}.{format}'
+            else:
+                rows = comparison_rows(result, created_at, other_result, other_created_at)
+                body = (render_xlsx(rows, COMPARISON_HEADERS, (5, 16), 'Poll comparison')
+                        if format == 'xlsx' else render_csv(rows, COMPARISON_HEADERS, (5, 16)))
+                filename = f'quizblast-poll-comparison-{session_id.hex}-{compare_to.hex}.{format}'
         except PollExportError as error:
             raise HTTPException(422, detail=str(error)) from error
         return Response(content=body, media_type=XLSX_MEDIA if format == 'xlsx' else CSV_MEDIA,
                         headers={
-                            'Content-Disposition': f'attachment; filename="quizblast-poll-{session_id.hex}.{format}"',
+                            'Content-Disposition': f'attachment; filename="{filename}"',
                             'Cache-Control': 'no-store',
                             'X-Content-Type-Options': 'nosniff',
                         })
